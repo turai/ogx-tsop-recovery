@@ -1,0 +1,2245 @@
+tsop-rescue's changes to Modxo (https://github.com/Team-Resurgent/Modxo), under Modxo's licence, GPL-3.0.
+
+- lpc_bus_control: registers at I/O DEB0-DEBF with which the console, or the PC over USB, controls D0, answers the SMC and records resets.
+- rescue: what a console gets that has started from its own flash: X-codes, loader, flasher and BIOS image, and the switch for the TSOP's CE wire.
+- progress: keeps the state of a repair in the Modxo's flash.
+- rp2040_zero_tiny: GPIO 14 switches the TSOP, instead of the LCD; the flash clock divider is fixed at 2.
+
+It never drives LFRAME, so it does not work on a 1.6.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index afac8e7854b63358ee8c39859942df6c64a84cc8..ac9e65691c90b6b132c2f8a42f93d3075d512cfb 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -25,7 +25,9 @@ endif()
+ # ====================================================================================
+ set(PICO_BOARD pico CACHE STRING "Board type")
+ 
+-set(PICO_SDK_PATH "${CMAKE_CURRENT_SOURCE_DIR}/external/pico-sdk")
++if(NOT DEFINED PICO_SDK_PATH) # tsop-rescue: -DPICO_SDK_PATH=... for a checkout elsewhere
++    set(PICO_SDK_PATH "${CMAKE_CURRENT_SOURCE_DIR}/external/pico-sdk")
++endif()
+ 
+ if(NOT DEFINED MODXO_PINOUT)
+     if(PICO_BOARD EQUAL pico2)
+@@ -39,7 +41,18 @@ endif()
+ include(boards/modxo_pinout.cmake)
+ 
+ add_compile_definitions(PICO_CLOCK_ADJUST_PERI_CLOCK_WITH_SYS_CLOCK=1)
+-add_compile_definitions(PICO_FLASH_SPI_CLKDIV=6)
++# tsop-rescue: a board file may fix the flash clock divider (MODXO_FLASH_CLKDIV); boot2 then sets it and it is never changed at runtime
++if(DEFINED MODXO_FLASH_CLKDIV)
++    add_compile_definitions(PICO_FLASH_SPI_CLKDIV=${MODXO_FLASH_CLKDIV} MODXO_FIXED_FLASH_CLKDIV)
++else()
++    add_compile_definitions(PICO_FLASH_SPI_CLKDIV=6)
++endif()
++if(DEFINED TSOP_D1_PIN)
++    add_compile_definitions(TSOP_D1_PIN=${TSOP_D1_PIN})
++endif()
++if(DEFINED TSOP_CE_PIN)
++    add_compile_definitions(TSOP_CE_PIN=${TSOP_CE_PIN})
++endif()
+ 
+ # Pull in Raspberry Pi Pico SDK (must be before project)
+ include(pico_sdk_import.cmake)
+diff --git a/boards/official_pico.cmake b/boards/official_pico.cmake
+index ccab712915f4a8585c2722ce5665e352dda7df02..8f93c35c233c2afe303797392b087dfd17faa28d 100644
+--- a/boards/official_pico.cmake
++++ b/boards/official_pico.cmake
+@@ -56,3 +56,6 @@ set(STRIP2_PIXEL_FORMAT PIXEL_FORMAT_GRB)
+ 
+ #MODXO VARIANT
+ set(MODXO_VARIANT MODXO_VARIANT_OFFICIAL_PICO)
++
++#tsop-rescue: to the TSOP's data line 1, like D0. Low for 0.7 ms after a reset into an empty chip (rescue.c)
++set(TSOP_D1_PIN 9)
+diff --git a/boards/rp2040_zero_tiny.cmake b/boards/rp2040_zero_tiny.cmake
+index 712eae68bae088f8f4ce1c9b6757626c06be4a5e..9dfa9be2f087af53aeab41ea49e632e74ea91736 100644
+--- a/boards/rp2040_zero_tiny.cmake
++++ b/boards/rp2040_zero_tiny.cmake
+@@ -8,13 +8,13 @@ set(LPC_RESET     7)
+ set(LPC_ON        8)
+ set(LPC_SERIRQ    28)
+ 
+-#LCD_PORT GPIOs
+-set(LCD_PORT_I2C_ENABLE true)
++#LCD_PORT GPIOs: off, GPIO 14 is TSOP_CE_PIN
++set(LCD_PORT_I2C_ENABLE false)
+ set(LCD_PORT_I2C_INST i2c1)
+ set(LCD_PORT_I2C_SDA 14)
+ set(LCD_PORT_I2C_SCL 15)
+ 
+-set(LCD_PORT_SPI_ENABLE true)
++set(LCD_PORT_SPI_ENABLE false)
+ set(LCD_PORT_SPI_INST spi1)
+ set(LCD_PORT_SPI_MOSI ${LCD_PORT_I2C_SCL})
+ set(LCD_PORT_SPI_CLK  ${LCD_PORT_I2C_SDA})
+@@ -56,3 +56,12 @@ set(STRIP2_PIXEL_FORMAT PIXEL_FORMAT_GRB)
+ 
+ #MODXO VARIANT
+ set(MODXO_VARIANT MODXO_VARIANT_RP2040_ZERO_TINY)
++
++#FLASH CLOCK DIVIDER: fixed, no runtime detection (user's fix for these boards)
++set(MODXO_FLASH_CLKDIV 2)
++
++#tsop-rescue: through 2 k to the TSOP's CE (pin 30; the board has 10 k to ground there). High: the TSOP is off and looks empty
++set(TSOP_CE_PIN 14)
++
++#tsop-rescue: to the TSOP's data line 1, like D0. Low for 0.7 ms after a reset into an empty chip (rescue.c)
++set(TSOP_D1_PIN 26)
+diff --git a/boards/yd_rp2040.cmake b/boards/yd_rp2040.cmake
+index 523427a0414d424d5ae93d8efc702218b003fb05..5db9c8a4792d1d48fd8a292cfc0b314c45df784c 100644
+--- a/boards/yd_rp2040.cmake
++++ b/boards/yd_rp2040.cmake
+@@ -56,3 +56,6 @@ set(STRIP2_PIXEL_FORMAT PIXEL_FORMAT_GRB)
+ 
+ #MODXO VARIANT
+ set(MODXO_VARIANT MODXO_VARIANT_YD_RP2040)
++
++#tsop-rescue: to the TSOP's data line 1, like D0. Low for 0.7 ms after a reset into an empty chip (rescue.c)
++set(TSOP_D1_PIN 9)
+diff --git a/modxo/CMakeLists.txt b/modxo/CMakeLists.txt
+index 3d664e6f299c360763cf84c33589849f5c2822aa..0c298d3aed81d1cf97eea2a5d1dc52f4ec39ec5a 100644
+--- a/modxo/CMakeLists.txt
++++ b/modxo/CMakeLists.txt
+@@ -3,7 +3,7 @@ add_library(modxo STATIC ${CMAKE_CURRENT_LIST_DIR}/modxo.c ${CMAKE_CURRENT_LIST_
+ 
+ target_include_directories(modxo PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
+ target_include_directories(modxo PUBLIC ${CMAKE_CURRENT_LIST_DIR}/include)
+-target_link_libraries(modxo PUBLIC pico_stdlib pico_multicore hardware_pio hardware_spi hardware_i2c hardware_flash)
++target_link_libraries(modxo PUBLIC pico_stdlib pico_multicore hardware_pio hardware_spi hardware_i2c hardware_flash hardware_dma)
+ add_subdirectory(lpc)
+ add_subdirectory(config)
+ add_subdirectory(expansion_i2c)
+diff --git a/modxo/include/modxo/find_check.h b/modxo/include/modxo/find_check.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..a23b8c94b27bee382f37d2d16f09487600cde3f5
+--- /dev/null
++++ b/modxo/include/modxo/find_check.h
+@@ -0,0 +1,37 @@
++/*
++SPDX-License-Identifier: GPL-3.0-or-later
++
++tsop-rescue: finds the moment when the boot ROM of MCPX 1.1 checks the next boot stage, from data line 0 of the TSOP alone. The MCPX's revision does not give it:
++50.5 ms after the reset on a 1.4 with 5713 in its chip, 59 ms on a 1.1 with 4817, both revision D4. While the X-codes of these two BIOSes run, D0 changes about
++260 times in 512 us (least seen: 198); during the check, which takes 5.4 ms, about 110 times. Cerbios' X-codes: about 190, so there it would fire early.
++That activity is the end of the chip, which answers behind the boot ROM. If it is empty (a write that was cut off), D0 changes at most 26 times: then the check fails by
++itself, and a pull would only disturb the X-codes.
++*/
++#pragma once
++#include <stdbool.h>
++#include <stdint.h>
++
++#define FIND_CHECK_WORDS 16   // of 32 samples, 1 us each
++#define FIND_CHECK_EDGES 170  // fewer: it is the check
++#define FIND_CHECK_EMPTY 64   // fewer: the end of the chip is empty
++#define FIND_CHECK_FROM 940   // words after the reset, 30 ms: before that some X-codes wait
++#define FIND_CHECK_TO 3440    // 110 ms: it has not come
++
++typedef struct
++{
++    uint32_t words, sum, last;
++    uint8_t edges[FIND_CHECK_WORDS];
++} find_check_t; // starts with zeros
++
++// The recording's next word, first sample in bit 0. True: the check has begun, about 0.5 ms ago.
++static inline __attribute__((always_inline)) bool find_check(find_check_t *f, uint32_t word)
++{
++    uint32_t change = word ^ (word << 1 | f->last), count = 0;
++    f->last = word >> 31;
++    for (; change; change &= change - 1)
++        count++;
++    uint8_t *place = &f->edges[f->words % FIND_CHECK_WORDS];
++    f->sum += count - *place;
++    *place = (uint8_t)count;
++    return ++f->words > FIND_CHECK_FROM && f->sum < FIND_CHECK_EDGES && f->sum > FIND_CHECK_EMPTY;
++}
+diff --git a/modxo/include/modxo/lpc_bus_control.h b/modxo/include/modxo/lpc_bus_control.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..d6cca3ba77bf29d744ddef6bfe8dc85bd3730db3
+--- /dev/null
++++ b/modxo/include/modxo/lpc_bus_control.h
+@@ -0,0 +1,83 @@
++/*
++SPDX short identifier: BSD-2-Clause
++
++tsop-rescue: Modxo's bus control registers (lpc_bus_control.c).
++*/
++#pragma once
++#include <stdbool.h>
++#include <stdint.h>
++#include <modxo.h>
++
++#define BUS_CONTROL_ID 0xDEB0       // read: BUS_CONTROL_ID_VALUE
++#define BUS_CONTROL_MODE 0xDEB1     // the BUS_MODE_ bits; a write takes effect after its cycle: wait 1 ms before the next access
++#define BUS_CONTROL_LOG 0xDEB2      // write 0: rewind, 1: empty; read: the next byte (count, then address and is_write of the first 32)
++#define BUS_CONTROL_SILENCE 0xDEB3  // how long BUS_MODE_ALL_OFF lasts, in 0.1 s; 0: until a power cycle. Write it before the mode
++#define BUS_CONTROL_PULL_DELAY 0xDEB4   // 2 bytes, 0.1 ms: from the end of the next reset with D0 released until D0 is pulled low
++#define BUS_CONTROL_PULL_FIND 0xFFFF    // as the delay: when the boot ROM of MCPX 1.1 begins its check, which is seen on D0 (find_check.h)
++#define BUS_CONTROL_PULL_LENGTH 0xDEB6  // for how long, 0.1 ms; 0: not at all. Used once, cleared by a power cycle
++#define BUS_CONTROL_SMC 0xDEB7          // write 1: after the next reset with D0 released, Modxo answers the SMC's start-up challenge (SMBus wires needed);
++                                    // 2: read the SMC's version now, printed on USB; 3: as 1, and the TSOP is off from PULL_DELAY (at most 4 ms) after the reset
++                                    // until the loader is read; 4: off from the start of the reset, D0 driven high (rescue.h)
++                                    // 5: TSOP off now; 6: on again; 7: off now, D0 driven high (only in TSOP mode or with D0 released)
++                                    // 8: unless 0 is written to the mode within 20 min, the console is switched off and on and boots from us; 9: the same within 15 s
++                                    // until the rescue loader is read (rescue.h). 10: as 3, but the TSOP stays on and D0 is not driven: for a chip that is empty,
++                                    // or without the wire to its CE. 11: the next reset starts the console's own BIOS: watch whether it stays up (LED).
++                                    // 12: for tests, with D0 held low: the rescue area's image answers as the flash until the loader is read;
++                                    // 14: with other chipset settings, given before by 32 writes 40-4F (rescue.c, blank_bytes). 15: as 4, with BUS_CONTROL_EARLY_PULL and without the SMC. 13: as 3, without answering the SMC: for a CF9 reset, which the SMC does not notice.
++                                    // 16, 17, 20: from now on the rescue area shows its first, second, third BIOS image with its header. Read: 0 idle, 1 armed, 2 asked, 3 done, FF failed
++                                    // 18: as 1, and the pull lasts only until the console comes to us (rescue_catch, rescue.h)
++                                    // 19: after it BUS_CONTROL_EARLY_PULL also pulls D1 (rescue_pull_d1, rescue.h)
++                                    // 21: look whether the wire to the TSOP's CE is there; the answer is in BUS_CONTROL_D0
++#define BUS_CONTROL_WAIT 0xDEBC         // for tests: write n: X-codes of ours find 1 here for n * 4 s after the next reset, then 2; else 0.
++                                    // 660 s after that the console is switched off and on, unless our loader was read. Do not read it between arming and the reset
++#define BUS_CONTROL_D0 0xDEBD           // D0, data line 0 of the TSOP. Read: bit 0 low, 1 high, 2 has fallen, 3 has risen since the last write here; 4: the wire to CE was found
++#define BUS_CONTROL_EARLY_PULL 0xDEBE   // four writes, once: delay (low, high byte) and length (low, high), 0.1 us, of rescue_pull(). Clear with 4 zeros; cleared by BUS_CONTROL_SMC
++#define BUS_CONTROL_ID_VALUE 0x54
++
++#define BUS_MODE_MEMORY_OFF 0x01    // memory cycles are not answered, only logged; I/O still is. Refused while LFRAME has not been seen
++#define BUS_MODE_D0_RELEASED 0x02   // D0 is not held low, whatever the bank register says
++#define BUS_MODE_ALL_OFF 0x04       // nothing is answered, these registers included, for BUS_CONTROL_SILENCE. Needs no LFRAME
++#define BUS_MODE_LFRAME_SEEN 0x80   // read only: LFRAME is wired
++
++// How far the console has booted, shown on the LED: what it has read from us. Red: powered on, nothing read; amber: the first bytes; blue: X-codes past
++// 0x100; teal: past 0x1000 (the boot ROM checks or loads the 2BL); green: the bank register was written (the kernel loads the XBE).
++typedef enum
++{
++    BOOT_POWERED,
++    BOOT_FIRST_READ,
++    BOOT_XCODES,
++    BOOT_2BL,
++    BOOT_KERNEL,
++} BOOT_STAGE;
++// What the trace on USB shows besides the boot stages.
++enum
++{
++    TRACE_RESET_LOW = BOOT_KERNEL + 1,
++    TRACE_RESET_HIGH,
++    TRACE_POWER_OFF,
++    TRACE_PULLED,
++    TRACE_RESCUE_XCODES,
++    TRACE_RESCUE_LOADER,
++    TRACE_TSOP_OFF,
++    TRACE_TSOP_ON,
++};
++void lpc_bus_control_trace(uint8_t event);
++bool lpc_bus_control_testing(void); // BUS_CONTROL_WAIT is in use
++
++extern volatile uint8_t lpc_boot_stage;
++
++void lpc_boot_stage_reached(uint8_t stage);
++
++static inline void lpc_boot_stage_read(uint32_t address)
++{
++    if (lpc_boot_stage < BOOT_2BL)
++    {
++        address &= 0x3FFFF;
++        uint8_t stage = address >= 0x1000 ? BOOT_2BL : address >= 0x100 ? BOOT_XCODES : BOOT_FIRST_READ;
++        if (stage > lpc_boot_stage)
++            lpc_boot_stage_reached(stage);
++    }
++}
++
++void lpc_bus_control_log(uint32_t address, bool is_write);
++extern MODXO_TASK lpc_bus_control_hdlr;
+diff --git a/modxo/include/modxo/lpc_interface.h b/modxo/include/modxo/lpc_interface.h
+index 50d826b084cf69f86b1570b450fde48f9e5eea0e..268afa4e456b95d0e798ad1419e6fd9ba15556ae 100644
+--- a/modxo/include/modxo/lpc_interface.h
++++ b/modxo/include/modxo/lpc_interface.h
+@@ -24,7 +24,12 @@ typedef void (*SUPERIO_PORT_CALLBACK_T)(uint16_t address, uint8_t *data);
+ 
+ void lpc_interface_set_callback(LPC_OP_TYPE op, lpc_handler_cback cback);
+ void lpc_interface_disable_onboard_flash(bool disable);
++void setup_onboard_flash(void); // D0 as the bank register and the mode want it
+ void lpc_interface_start_sm(void);
++uint8_t lpc_interface_get_mode(void);         // the BUS_MODE_ bits (lpc_bus_control.h)
++void lpc_interface_request_mode(uint8_t mode); // in an I/O write handler: switches once that cycle is over
++void lpc_interface_powerup(void);
++void lpc_interface_end_silence(void);
+ bool lpc_interface_add_io_handler(uint16_t port_base, uint16_t mask, SUPERIO_PORT_CALLBACK_T read_cback, SUPERIO_PORT_CALLBACK_T write_cback);
+ 
+ extern MODXO_TASK lpc_interface_hdlr;
+diff --git a/modxo/include/modxo/progress.h b/modxo/include/modxo/progress.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..5b21fc5768477c885238db37019c05dae8c2b044
+--- /dev/null
++++ b/modxo/include/modxo/progress.h
+@@ -0,0 +1,14 @@
++/*
++SPDX short identifier: BSD-2-Clause
++
++tsop-rescue: 16 bytes about a running rescue, kept in our flash behind the rescue area. The console reads and writes them (flasher/progress.h has the
++contents and the ports' use); to us they are only bytes.
++*/
++#pragma once
++#include <stdint.h>
++
++#define PROGRESS_PORT 0xDEB8 // +0 index, +1 data, +2 commit
++#define PROGRESS_FLASH_OFFSET 0x147000 // one sector; rescue.py empties it
++
++void progress_init(void);
++void progress_poll(void); // core1
+diff --git a/modxo/include/modxo/rescue.h b/modxo/include/modxo/rescue.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..15364a602dcd7440a1e8772208bbd4f587149682
+--- /dev/null
++++ b/modxo/include/modxo/rescue.h
+@@ -0,0 +1,58 @@
++/*
++SPDX short identifier: BSD-2-Clause
++
++tsop-rescue: what a console with an empty TSOP is given (docs/how-it-works.md, "Long route"). The boot ROM runs through the empty chip and then reads its X-codes
++from an address that reaches LPC (8B1C233F with MCPX 1.1). All memory reads below FF000000 get the rescue area, which flasher/rescue.py builds and which lies
++behind the normal image in our flash.
++*/
++#pragma once
++#include <stdbool.h>
++#include <stdint.h>
++
++#define RESCUE_FLASH_OFFSET 0x100000
++#define RESCUE_MAGIC 0x43534552     // "RESC", at RESCUE_HEADER
++#define RESCUE_MASK 0x7FFFF         // the area's window
++#define RESCUE_LOADER 0x40000       // 0 up to here: the BIOS image
++#define RESCUE_HEADER 0x40800
++// As a reset ends, the chipset reads its settings from the flash: the dword at FF000000 points to them (FF000008). An empty chip has FFFFFFFF there, so the table begins
++// at the very end of the address space and goes on at address 0, which reaches us: the image's own header, from the byte that belongs there.
++#define RESCUE_TABLE 0x0C           // the header's byte for address 0: the first four are read at FFFFFFFC, from the chip
++#define RESCUE_XCODES 0x4233F       // where MCPX 1.1 lands. From 42000: a list for the program on the TV (rescue.py RAM_LIST)
++#define RESCUE_XCODES_1_0 0x43000   // MCPX 1.0 lands in RAM and leaves it at some address below 10000000: given from the first such address read
++#define RESCUE_END 0x47000          // from 43C00: the flasher (rescue_loader.S); from 46000: X-codes for a stock BIOS's start code (flasher/decoy.py).
++                                    // Then progress.h's sector
++// A second and a third BIOS image, for other consoles (1.0; 1.1 to 1.3; 1.4), each with a header of its own. While one is selected, both take the first ones' places,
++// always together: so nobody else has to know that there are more.
++#define RESCUE_HEADER_SIZE 0x100
++#define RESCUE_HEADER_2 0x40A00
++#define RESCUE_IMAGE_2 0x48000
++#define RESCUE_HEADER_3 0x40B00
++#define RESCUE_IMAGE_3 0x88000
++
++extern bool rescue_present;
++void rescue_init(void);
++bool rescue_read(uint32_t address, uint8_t *data); // false: not ours
++void rescue_select(uint8_t image); // 0 to 2, until the next one or a power cycle
++// The console's next reset leads into the TSOP: hold the TSOP's CE high (off) until the loader is read. The MCPX looks at D0 when the reset ends, and with
++// the TSOP off D0 falls to 0 (= boot from us), so either:
++enum { RESCUE_OFF, RESCUE_LATE, // off from rescue_reset_end(), some time after the reset; then we drive D0 high
++       RESCUE_D0_HIGH,          // off from the start of the reset, and we drive D0 high
++       RESCUE_BLANK };          // the same, with rescue_pull(): what is in the chip then plays no part at all, not even a 0 where the MCPX looks
++void rescue_arm(uint8_t how);
++void rescue_reset_rose(uint32_t now); // LRESET went high, in every mode
++void rescue_reset_end(uint32_t since); // since: time_us_32() when LRESET rose
++void rescue_pull(uint32_t order); // for the next reset with D0 released: D0 low from (order & 0xFFFF) * 100 ns after LRESET rises, for (order >> 16) * 100 ns
++uint32_t rescue_pull_order(void);
++void rescue_pull_d1(void); // the same reset: D1 low as well, on boards with a TSOP_D1_PIN
++void rescue_find_ce(void); // is TSOP_CE_PIN connected to a console's CE? Takes 20 us
++bool rescue_ce_found(void); // the answer; false on boards without the pin
++void rescue_poll(void); // core1: prints where the console read
++// Loop route (docs/how-it-works.md): while D0 is held low, the backward jump of an X-code that waits for the SMBus (FFFFFFEE) reads as FEFEFEEE and leads out of the
++// flash, to FDFFxxxx, which reaches us. There we give X-codes that go on at RESCUE_XCODES; at their end D0 is held low until the loader is read, so that the boot
++// ROM's check fails also with a good chip.
++void rescue_catch(void);          // for the next reset with D0 released, after rescue_arm()
++bool rescue_catching(void);       // armed, and the console has not come yet
++void rescue_switch(bool off, bool d0_high); // now
++void rescue_reset(void);            // LRESET went low
++void rescue_blank_nibble(uint8_t nibble); // for tests: 32 of them, rescue.c blank_bytes
++void rescue_stand_in(bool with_blank);    // for tests, with D0 held low: the area's image answers as the flash, until the loader is read
+diff --git a/modxo/lpc/CMakeLists.txt b/modxo/lpc/CMakeLists.txt
+index dda1e77615aa8eec29af00647a84c0fa5759a23f..6708a19d00f39cbdefbaf9a57ba86fd24d9ff42f 100644
+--- a/modxo/lpc/CMakeLists.txt
++++ b/modxo/lpc/CMakeLists.txt
+@@ -1,5 +1,8 @@
++target_sources(modxo PRIVATE ${CMAKE_CURRENT_LIST_DIR}/rescue.c )
++target_sources(modxo PRIVATE ${CMAKE_CURRENT_LIST_DIR}/progress.c )
+ target_sources(modxo PRIVATE ${CMAKE_CURRENT_LIST_DIR}/lpc_interface.c )
+ target_sources(modxo PRIVATE ${CMAKE_CURRENT_LIST_DIR}/lpc_log.c )
++target_sources(modxo PRIVATE ${CMAKE_CURRENT_LIST_DIR}/lpc_bus_control.c )
+ target_sources(modxo PRIVATE ${CMAKE_CURRENT_LIST_DIR}/lpc_regs.c )
+ 
+ configure_file(${CMAKE_CURRENT_LIST_DIR}/lpc_comm.in temp/lpc_comm.pio @ONLY)
+diff --git a/modxo/lpc/lpc_bus_control.c b/modxo/lpc/lpc_bus_control.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..66b14e00caa4165255e97644db94c0e29eb6960d
+--- /dev/null
++++ b/modxo/lpc/lpc_bus_control.c
+@@ -0,0 +1,909 @@
++/*
++SPDX short identifier: BSD-2-Clause
++
++tsop-rescue: switches Modxo off the bus at runtime, so that the console's own flash (TSOP) can be reached. Volatile: a power cycle brings Modxo back.
++*/
++#include <stdio.h>
++#include <string.h>
++#include <pico/stdlib.h>
++#include <pico/critical_section.h>
++#include <hardware/clocks.h>
++#include <hardware/dma.h>
++#include <hardware/gpio.h>
++#include <hardware/structs/iobank0.h>
++#include <hardware/pio.h>
++#include <hardware/sync.h>
++#include <modxo_pinout.h>
++#include <modxo/lpc_interface.h>
++#include <modxo/lpc_bus_control.h>
++#include <modxo/find_check.h>
++#include <modxo/rescue.h>
++#include <modxo/progress.h>
++#include "../../modxo_modules/ws2812/include/ws2812.h"
++
++#define LOG_ENTRIES 32
++
++// The memory cycles seen while memory is off: how many, and the first ones. Read byte by byte through BUS_CONTROL_LOG. All of it is used on core0's PIO
++// interrupt only.
++static struct __attribute__((packed))
++{
++    uint32_t count;
++    struct __attribute__((packed))
++    {
++        uint32_t address;
++        uint8_t is_write;
++    } entries[LOG_ENTRIES];
++} log, log_copy;
++static uint32_t log_position;
++
++void lpc_bus_control_log(uint32_t address, bool is_write)
++{
++    if (log.count < LOG_ENTRIES)
++    {
++        log.entries[log.count].address = address;
++        log.entries[log.count].is_write = is_write;
++    }
++    log.count++;
++}
++
++static uint8_t silence;       // BUS_CONTROL_SILENCE
++static alarm_id_t silence_alarm;
++
++// The silence is over: the state machines start again, D0 stays as it was asked for. The console must leave LPC alone at this moment (a start in the middle
++// of a cycle could be misread).
++static int64_t end_silence(alarm_id_t id, void *data)
++{
++    silence_alarm = 0;
++    lpc_interface_end_silence();
++    return 0;
++}
++
++// What happens on the console, printed on USB: the time in ms, the event and the lines' levels.
++static const char *const trace_names[] = {"power/reset, nothing read", "first read", "x-codes", "2BL", "kernel", "LRESET low", "LRESET high", "3.3 V off", "D0 was pulled low and let go", "RESCUE: X-codes read", "RESCUE: loader read", "TSOP off", "TSOP on"};
++static struct
++{
++    uint32_t ms;
++    uint8_t event;
++    bool d0, sda, scl;
++} trace[64];
++static volatile uint32_t trace_head, trace_tail;
++static critical_section_t trace_lock;
++
++// For tests that may hang the console: unless the mode is set again in time, the SMC switches it off and on and it boots from us.
++static alarm_id_t recover_alarm;
++static volatile bool recover;
++
++static int64_t recover_now(alarm_id_t id, void *user_data)
++{
++    recover_alarm = 0;
++    recover = true;
++    modxo_signal_core1_poll();
++    return 0;
++}
++
++// The same at once, asked for on USB: "PWR" on our serial port. For a console that hangs.
++static void usb_input(void *user_data)
++{
++    static const char word[] = "PWR";
++    static uint8_t matched;
++    for (int c; (c = getchar_timeout_us(0)) >= 0;)
++    {
++        matched = c == word[matched] ? matched + 1 : c == word[0];
++        if (matched == sizeof(word) - 1)
++        {
++            matched = 0;
++            recover_now(0, NULL);
++        }
++    }
++}
++
++static void recover_arm(uint32_t ms) // 0: not
++{
++    if (recover_alarm > 0)
++        cancel_alarm(recover_alarm);
++    recover_alarm = ms ? add_alarm_in_ms(ms, recover_now, NULL, true) : 0;
++}
++
++// What the LED shows instead of the boot stage. Told apart by blinking too: some boards swap red and green.
++enum { SHOW_STAGE, SHOW_WALK, SHOW_WORK, SHOW_GOOD, SHOW_BAD }; // blue, slow blinking; purple; green; red, fast blinking
++static volatile uint8_t show;
++static volatile bool blink_due;
++static alarm_id_t blink_alarm;
++
++static int64_t blink_now(alarm_id_t id, void *user_data)
++{
++    blink_due = true;
++    modxo_signal_core1_poll();
++    return show == SHOW_WALK ? -500000 : show == SHOW_BAD ? -150000 : 0;
++}
++
++static void show_set(uint8_t what)
++{
++    if (show == what)
++        return;
++    show = what;
++    if (blink_alarm > 0)
++        cancel_alarm(blink_alarm);
++    blink_alarm = what == SHOW_STAGE ? 0 : add_alarm_in_ms(1, blink_now, NULL, true);
++}
++
++static void blink_poll(void)
++{
++    static const uint8_t colors[] = {0, LedColorBlue, LedColorPurple, LedColorGreen, LedColorRed};
++    static bool on;
++    if (!blink_due)
++        return;
++    blink_due = false;
++    if (show == SHOW_STAGE)
++        return;
++    on = !on || show == SHOW_WORK || show == SHOW_GOOD;
++    ws2812_set_color(on ? colors[show] : LedColorOff);
++}
++
++// The console starts its own BIOS (BUS_CONTROL_SMC 11): good when it runs for 10 s without a reset, bad when it keeps resetting ("FRAG").
++#define PROOF_RESETS 2 // ours, and one more
++static volatile bool proof;
++static uint8_t proof_resets;
++static alarm_id_t proof_alarm;
++
++static int64_t proof_done(alarm_id_t id, void *user_data)
++{
++    proof_alarm = 0;
++    if (proof && gpio_get(LPC_RESET))
++        show_set(proof_resets > PROOF_RESETS ? SHOW_BAD : SHOW_GOOD);
++    return 0;
++}
++
++static void proof_stop_alarm(void)
++{
++    if (proof_alarm > 0)
++        cancel_alarm(proof_alarm);
++    proof_alarm = 0;
++}
++
++// Both cores, also in interrupts. When full, new events are lost.
++#define trace_add lpc_bus_control_trace
++void lpc_bus_control_trace(uint8_t event)
++{
++    if (event == TRACE_RESCUE_LOADER)
++    {
++        recover_arm(0); // the flasher runs from here on: never cut its power
++        show_set(SHOW_WORK);
++    }
++    critical_section_enter_blocking(&trace_lock);
++    if (trace_head - trace_tail < count_of(trace))
++    {
++        trace[trace_head % count_of(trace)].ms = to_ms_since_boot(get_absolute_time());
++        trace[trace_head % count_of(trace)].event = event;
++        trace[trace_head % count_of(trace)].d0 = gpio_get(GPIO_D0);
++        trace[trace_head % count_of(trace)].sda = gpio_get(EXPANSION_PORT_I2C_SDA);
++        trace[trace_head % count_of(trace)].scl = gpio_get(EXPANSION_PORT_I2C_SCL);
++        trace_head++;
++    }
++    critical_section_exit(&trace_lock);
++    modxo_signal_core1_poll();
++}
++
++volatile uint8_t lpc_boot_stage;
++static volatile bool show_stage;
++
++// In the LPC interrupt: core1 does the slow part.
++void lpc_boot_stage_reached(uint8_t stage)
++{
++    lpc_boot_stage = stage;
++    show_stage = true;
++    trace_add(stage);
++}
++
++// D0 is also data line 0 of the TSOP. After a reset with D0 released (BUS_MODE_D0_RELEASED) it is recorded, one bit per microsecond from the moment
++// LRESET rises, and printed on USB as "D0 offset: words" (first sample in bit 0). Only changes from the line before are printed.
++#define RECORD_WORDS (48 * 1024 / 4)
++#define RECORD_SM 3
++static uint32_t record[RECORD_WORDS];
++static int record_dma = -1;
++static uint record_offset;
++static volatile bool print_record;
++
++static uint16_t pull_delay; // BUS_CONTROL_PULL_DELAY
++static uint8_t pull_length; // BUS_CONTROL_PULL_LENGTH
++
++static void record_init(void)
++{
++    uint16_t code[] = {pio_encode_wait_gpio(true, LPC_RESET), pio_encode_in(pio_pins, 1)};
++    pio_program_t program = {.instructions = code, .length = 2, .origin = -1};
++    if (!pio_can_add_program(pio1, &program) || pio_sm_is_claimed(pio1, RECORD_SM))
++        return;
++    record_offset = pio_add_program(pio1, &program);
++    pio_sm_claim(pio1, RECORD_SM);
++    record_dma = dma_claim_unused_channel(false);
++}
++
++// While LRESET is low.
++static void record_start(void)
++{
++    if (record_dma < 0)
++        return;
++    dma_channel_abort(record_dma);
++    pio_sm_set_enabled(pio1, RECORD_SM, false);
++    pio_sm_config c = pio_get_default_sm_config();
++    sm_config_set_wrap(&c, record_offset + 1, record_offset + 1);
++    sm_config_set_in_pins(&c, GPIO_D0);
++    sm_config_set_in_shift(&c, true, true, 32);
++    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
++    sm_config_set_clkdiv(&c, clock_get_hz(clk_sys) / 1e6f);
++    pio_sm_init(pio1, RECORD_SM, record_offset, &c);
++    dma_channel_config d = dma_channel_get_default_config(record_dma);
++    channel_config_set_read_increment(&d, false);
++    channel_config_set_write_increment(&d, true);
++    channel_config_set_dreq(&d, pio_get_dreq(pio1, RECORD_SM, false));
++    dma_channel_configure(record_dma, &d, record, &pio1->rxf[RECORD_SM], RECORD_WORDS, true);
++    pio_sm_set_enabled(pio1, RECORD_SM, true);
++}
++
++static int64_t record_done(alarm_id_t id, void *data)
++{
++    print_record = true;
++    modxo_signal_core1_poll();
++    return 0;
++}
++
++static void record_print(void)
++{
++    if (record_dma < 0 || dma_channel_is_busy(record_dma))
++    {
++        printf("D0 not recorded\n");
++        return;
++    }
++    for (uint32_t i = 0; i < RECORD_WORDS; i += 8)
++        if (i == 0 || memcmp(&record[i], &record[i - 8], 32))
++        {
++            printf("D0 %05lx:", i * 32);
++            for (uint32_t j = i; j < i + 8; j++)
++                printf(" %08lx", record[j]);
++            printf("\n");
++        }
++    printf("D0 end\n");
++}
++
++// D0 held low for a while during the boot from the TSOP: the bytes read then have bit 0 clear, and the boot ROM's check of them fails. This works against
++// the TSOP's output, so it is short.
++// In core1's reset interrupt from start to end, so that D0 is always let go again: with alarms it once stayed low (the alarm for the end never came).
++static volatile uint32_t pulled_us, pull_us; // when, after the reset, and for how long; for the log
++static void __not_in_flash_func(pull_d0)(uint32_t reset_end)
++{
++    uint32_t delay = pull_delay * 100, length = pull_length * 100;
++    bool find = pull_delay == BUS_CONTROL_PULL_FIND;
++    pull_length = 0; // once
++    if (find && record_dma < 0)
++        return;
++    uint32_t interrupts = save_and_disable_interrupts();
++    if (find)
++    {
++        static find_check_t check;
++        memset(&check, 0, sizeof(check));
++        bool found = false;
++        while (!found && check.words < FIND_CHECK_TO && time_us_32() - reset_end < 150000)
++            if (check.words < RECORD_WORDS - dma_channel_hw_addr(record_dma)->transfer_count)
++                found = find_check(&check, ((volatile uint32_t *)record)[check.words]);
++        if (!found)
++        {
++            restore_interrupts(interrupts);
++            pulled_us = 1;
++            return;
++        }
++    }
++    else
++        while (time_us_32() - reset_end < delay)
++            ;
++    pulled_us = time_us_32() - reset_end;
++    gpio_put(GPIO_D0, 0);
++    gpio_set_dir(GPIO_D0, GPIO_OUT);
++    if (rescue_catching())
++        for (uint32_t start = time_us_32(); rescue_catching() && time_us_32() - start < length;)
++            ;
++    else
++        busy_wait_us_32(length);
++    gpio_set_dir(GPIO_D0, GPIO_IN);
++    pull_us = time_us_32() - reset_end - pulled_us;
++    restore_interrupts(interrupts);
++    trace_add(TRACE_PULLED);
++}
++
++// The SMC on the console's SMBus (LPC header pins 13 SCL and 14 SDA, to the expansion port's I2C pins).
++#define SMC_ADDRESS 0x10
++enum { SMC_IDLE, SMC_ARMED, SMC_VERSION, SMC_DONE, SMC_ANSWER, SMC_FAILED = 0xFF };
++static volatile uint8_t smc_state;
++static volatile uint32_t reset_low_us, reset_high_us;
++static volatile bool smc_encoder; // write to the video encoder first
++static volatile uint32_t smc_reset_end; // the SMC takes no answer in the first ms after the reset (6 ms: ignored, 55 ms: good; 2026-12-28)
++
++// I2C in software: the wires may be swapped, which the RP2040's I2C cannot follow. Lines are only ever pulled low or let go, and are let go at the end: the
++// CPU, the SMC and its temperature sensor share the bus, and a stuck bus stops the console with a heat alarm (2026-12-28).
++static uint smc_sda = EXPANSION_PORT_I2C_SDA, smc_scl = EXPANSION_PORT_I2C_SCL;
++
++static void smc_release(void)
++{
++    gpio_init(EXPANSION_PORT_I2C_SDA); // input, output value 0
++    gpio_init(EXPANSION_PORT_I2C_SCL);
++    gpio_disable_pulls(EXPANSION_PORT_I2C_SDA); // the console has its own
++    gpio_disable_pulls(EXPANSION_PORT_I2C_SCL);
++}
++
++static void line(uint pin, bool high)
++{
++    gpio_set_dir(pin, high ? GPIO_IN : GPIO_OUT);
++    busy_wait_us_32(5);
++}
++
++// Lets the clock go and waits while the other side holds it.
++static bool clock_high(void)
++{
++    line(smc_scl, true);
++    for (int us = 0; us < 2000; us++)
++    {
++        if (gpio_get(smc_scl))
++            return true;
++        busy_wait_us_32(1);
++    }
++    return false;
++}
++
++static bool bus_start(void)
++{
++    line(smc_sda, true);
++    if (!clock_high() || !gpio_get(smc_sda))
++        return false;
++    line(smc_sda, false);
++    line(smc_scl, false);
++    return true;
++}
++
++static void bus_stop(void)
++{
++    line(smc_sda, false);
++    clock_high();
++    line(smc_sda, true);
++}
++
++static bool bus_put(uint8_t value) // true: acknowledged
++{
++    for (int bit = 7; bit >= 0; bit--)
++    {
++        line(smc_sda, value >> bit & 1);
++        if (!clock_high())
++            return false;
++        line(smc_scl, false);
++    }
++    line(smc_sda, true);
++    bool acknowledged = clock_high() && !gpio_get(smc_sda);
++    line(smc_scl, false);
++    return acknowledged;
++}
++
++static bool bus_get(uint8_t *value) // one byte, not acknowledged: the last
++{
++    *value = 0;
++    line(smc_sda, true);
++    for (int bit = 0; bit < 8; bit++)
++    {
++        if (!clock_high())
++            return false;
++        *value = *value << 1 | gpio_get(smc_sda);
++        line(smc_scl, false);
++    }
++    bool ok = clock_high();
++    line(smc_scl, false);
++    return ok;
++}
++
++// Nobody else is talking: both lines high for 100 us.
++static bool bus_free(void)
++{
++    for (uint32_t start = time_us_32(), high = start; time_us_32() - start < 5000;)
++    {
++        if (!gpio_get(smc_sda) || !gpio_get(smc_scl))
++            high = time_us_32();
++        else if (time_us_32() - high > 100)
++            return true;
++    }
++    return false;
++}
++
++static bool smc_read(uint8_t reg, uint8_t *value)
++{
++    for (int i = 0; i < 4; i++)
++    {
++        if (!bus_free())
++            continue;
++        bool ok = bus_start() && bus_put(SMC_ADDRESS << 1) && bus_put(reg) && bus_start() && bus_put(SMC_ADDRESS << 1 | 1) && bus_get(value);
++        bus_stop();
++        smc_release();
++        if (ok)
++            return true;
++    }
++    return false;
++}
++
++static bool bus_write(uint8_t device, uint8_t reg, uint8_t value) // device: its write address
++{
++    for (int i = 0; i < 4; i++)
++    {
++        if (!bus_free())
++            continue;
++        bool ok = bus_start() && bus_put(device) && bus_put(reg) && bus_put(value);
++        bus_stop();
++        smc_release();
++        if (ok)
++            return true;
++    }
++    return false;
++}
++
++static bool smc_write(uint8_t reg, uint8_t value)
++{
++    return bus_write(SMC_ADDRESS << 1, reg, value);
++}
++
++// What the X-codes in the TSOP do first (cromwell, boot_rom/Xcodes.h; GPL-2.0): the SMC resets the console if the first transfer it sees is not to the video
++// encoder. Returns the encoder's address, 0 if none answered.
++static uint8_t encoder_first(void)
++{
++    static const uint8_t conexant[][2] = {{0xBA, 0x3F}, {0x6C, 0x46}, {0xB8, 0x00}, {0xCE, 0x19}, {0xC6, 0x9C}, {0x32, 0x08}, {0xC4, 0x01}};
++    static const uint8_t focus[][2] = {{0x0C, 0x00}, {0x0D, 0x20}};
++    if (bus_write(0x8A, conexant[0][0], conexant[0][1]))
++    {
++        for (uint i = 1; i < count_of(conexant); i++)
++            bus_write(0x8A, conexant[i][0], conexant[i][1]);
++        return 0x8A;
++    }
++    if (bus_write(0xD4, focus[0][0], focus[0][1]))
++    {
++        bus_write(0xD4, focus[1][0], focus[1][1]);
++        return 0xD4;
++    }
++    return 0;
++}
++
++// The wires as they are, else swapped. Remembers what worked. reg: before the challenge is answered only the challenge may be read (some
++// early consoles reset otherwise, OXOS bl.cpp).
++static bool smc_find(uint8_t reg)
++{
++    uint8_t value;
++    for (int i = 0; i < 2; i++)
++    {
++        if (smc_read(reg, &value))
++            return true;
++        uint pin = smc_sda;
++        smc_sda = smc_scl;
++        smc_scl = pin;
++    }
++    return false;
++}
++
++// As OXOS's 2BL (oxos/kernel/boot/bl.cpp), from cromwell.
++static bool smc_answer(void)
++{
++    uint8_t c[4];
++    for (int i = 0; i < 4; i++)
++        if (!smc_read(0x1C + i, &c[i]))
++            return false;
++    uint8_t b1 = 0x33, b2 = 0xED;
++    uint8_t b3 = (c[0] << 2) ^ (c[1] + 0x39) ^ (c[2] >> 2) ^ (c[3] + 0x63);
++    uint8_t b4 = (c[0] + 0x0B) ^ (c[1] >> 2) ^ (c[2] + 0x1B);
++    for (int n = 0; n < 4; n++)
++    {
++        b1 += b2 ^ b3;
++        b2 += b1 ^ b4;
++    }
++    return smc_write(0x20, b1) && smc_write(0x21, b2);
++}
++
++// The fan at full speed in every run, also when no kernel starts (user, 2026-12-28: the test console is half assembled and its GPU gets hot).
++static alarm_id_t fan_alarm;
++static volatile bool fan_due;
++
++static int64_t fan_now(alarm_id_t id, void *user_data)
++{
++    fan_alarm = 0;
++    fan_due = true;
++    modxo_signal_core1_poll();
++    return 0;
++}
++
++static void fan_arm(uint32_t ms)
++{
++    if (fan_alarm > 0)
++        cancel_alarm(fan_alarm);
++    fan_alarm = add_alarm_in_ms(ms, fan_now, NULL, true);
++}
++
++static void smc_poll(void)
++{
++    if (fan_due)
++    {
++        fan_due = false;
++        if (gpio_get(LPC_RESET)) // else the console is off or in reset
++        {
++            uint8_t speed = 0;
++            bool set = smc_write(0x06, 50) && smc_write(0x05, 1); // 50 is 100 %
++            busy_wait_us_32(50000); // the SMC takes it at its next 20 ms tick
++            bool read = smc_read(0x10, &speed);
++            printf("SMC fan %s, speed now %u of 50\n", set ? "set to 100 %" : "NOT set", read ? speed : 0);
++            if (!set || !read || speed < 50)
++                fan_arm(5000);
++        }
++    }
++    if (recover)
++    {
++        recover = false;
++        bool walking = gpio_get(LPC_RESET) && (lpc_interface_get_mode() & BUS_MODE_D0_RELEASED);
++        if (walking) // what does it read? The TSOP comes back on and D0 is recorded from that moment
++            record_start();
++        rescue_arm(RESCUE_OFF); // the mode goes back to normal in powerup(): done here, with LRESET low, the console could not read from us afterwards
++        if (walking)
++        {
++            busy_wait_us_32(420000);
++            printf("D0 since the TSOP came back on:\n");
++            record_print();
++        }
++        printf("SMC power cycle %s\n", smc_write(0x02, 0x40) ? "asked for" : "failed");
++    }
++    if (smc_state == SMC_ANSWER)
++    {
++        if (smc_encoder) // no X-codes run: we do their part
++        {
++            while (time_us_32() - smc_reset_end < 5000)
++                ;
++            uint8_t encoder = encoder_first();
++            bool cleared = smc_write(0x01, 0x00);
++            printf("SMC encoder %02x, register 1 %s, %lu us after the reset\n", encoder, cleared ? "written" : "not written", time_us_32() - smc_reset_end);
++        }
++        while (time_us_32() - smc_reset_end < 55000)
++            ;
++        if (smc_encoder)
++        {
++            // The SMC also waits (0.32 s on a 1.4) for the X-codes' RAM test result, and only then for its answer (80 ms). Known from smcx (Team-Resurgent),
++            // docs/SMBUS.md; the pauses are those of tatokis/xbox_watchdog_bypass. 0F, F0: four chips of 16 MB, the retail board.
++            bool type = smc_write(0x13, 0x0F);
++            busy_wait_us_32(2000);
++            bool result = smc_write(0x12, 0xF0);
++            busy_wait_us_32(10000);
++            printf("SMC RAM test result %s\n", type && result ? "written" : "not written");
++        }
++        uint32_t start = time_us_32();
++        bool done;
++        while (!(done = smc_find(0x1C) && smc_answer()) && time_us_32() - start < 200000) // the X-codes use the bus too; the SMC waits 259 ms
++            ;
++        smc_state = done ? SMC_DONE : SMC_FAILED;
++        printf("SMC %s, %lu us\n", done ? "answered by Modxo" : "not reached: wires?", time_us_32() - start);
++    }
++    else if (smc_state == SMC_VERSION)
++    {
++        uint8_t v[3] = {0};
++        bool done = smc_find(1) && smc_read(1, &v[0]) && smc_read(1, &v[1]) && smc_read(1, &v[2]);
++        smc_state = done ? SMC_DONE : SMC_FAILED;
++        printf("SMC version %02x %02x %02x, SDA is GPIO %u, %s\n", v[0], v[1], v[2], smc_sda, done ? "read" : "not read: wires?");
++    }
++}
++
++static void core1_poll(void)
++{
++    smc_poll(); // first: the SMC does not wait
++    static const uint8_t colors[] = {LedColorRed, LedColorAmber, LedColorBlue, LedColorTeal, LedColorGreen};
++    progress_poll();
++    blink_poll();
++    if (show_stage)
++    {
++        show_stage = false;
++        if (show == SHOW_STAGE)
++            ws2812_set_color(colors[lpc_boot_stage]);
++    }
++    while (trace_tail != trace_head)
++    {
++        uint32_t i = trace_tail % count_of(trace);
++        printf("[%lu] %s D0=%d SDA=%d SCL=%d\n", trace[i].ms, trace_names[trace[i].event], trace[i].d0, trace[i].sda, trace[i].scl);
++        trace_tail++;
++    }
++    rescue_poll();
++    if (pulled_us)
++    {
++        if (pulled_us == 1)
++            printf("D0 not pulled: the boot ROM's check was not found\n");
++        else
++            printf("D0 pulled low %lu us after the reset, for %lu us\n", pulled_us, pull_us);
++        pulled_us = 0;
++    }
++    if (reset_low_us)
++    {
++        printf("LRESET fell %lu us after it had risen\n", reset_low_us - reset_high_us);
++        reset_low_us = 0;
++    }
++    if (print_record)
++    {
++        print_record = false;
++        record_print();
++    }
++}
++
++// BUS_CONTROL_WAIT
++static uint32_t wait_us, wait_start;
++static volatile uint8_t wait_state; // 0 none, 1 for the next reset, 2 running
++static void wait_begin(void)
++{
++    wait_start = time_us_32();
++    wait_state = 2;
++}
++
++// BUS_CONTROL_D0: the GPIO's raw interrupt bits, which latch edges without an interrupt being enabled
++static void d0_read(uint16_t address, uint8_t *data)
++{
++    *data = (iobank0_hw->intr[GPIO_D0 / 8] >> 4 * (GPIO_D0 % 8) & 0xF) | (rescue_ce_found() ? 0x10 : 0);
++}
++
++static void d0_write(uint16_t address, uint8_t *data)
++{
++    gpio_acknowledge_irq(GPIO_D0, GPIO_IRQ_EDGE_FALL | GPIO_IRQ_EDGE_RISE);
++}
++
++bool __not_in_flash_func(lpc_bus_control_testing)(void)
++{
++    return wait_state != 0;
++}
++
++static void wait_read(uint16_t address, uint8_t *data)
++{
++    if (wait_state == 1) // a reset without LRESET, or the X-codes were faster than lpc_reset_on (CF9 on a 1.0)
++        wait_begin();
++    *data = wait_state != 2 ? 0 : time_us_32() - wait_start < wait_us ? 1 : 2;
++}
++
++static void wait_write(uint16_t address, uint8_t *data)
++{
++    wait_us = *data * 4000000u;
++    wait_state = 1;
++    recover_arm(*data * 4000u + 660000); // time enough for all of the RAM below 32 MB
++}
++
++static void read_handler(
++uint16_t address, uint8_t *data)
++{
++    switch (address)
++    {
++    case BUS_CONTROL_ID:
++        *data = BUS_CONTROL_ID_VALUE;
++        break;
++    case BUS_CONTROL_MODE:
++        *data = lpc_interface_get_mode();
++        break;
++    case BUS_CONTROL_LOG:
++        *data = log_position < sizeof(log_copy) ? ((uint8_t *)&log_copy)[log_position++] : 0;
++        break;
++    case BUS_CONTROL_SILENCE:
++        *data = silence;
++        break;
++    case BUS_CONTROL_PULL_DELAY:
++        *data = pull_delay;
++        break;
++    case BUS_CONTROL_PULL_DELAY + 1:
++        *data = pull_delay >> 8;
++        break;
++    case BUS_CONTROL_PULL_LENGTH:
++        *data = pull_length;
++        break;
++    case BUS_CONTROL_SMC:
++        *data = smc_state;
++        break;
++    default:
++        *data = 0xFF;
++    }
++}
++
++static void early_pull_read(uint16_t address, uint8_t *data)
++{
++    *data = rescue_pull_order() >> 24; // the last byte written
++}
++
++static void early_pull_write(uint16_t address, uint8_t *data)
++{
++    rescue_pull(rescue_pull_order() >> 8 | (uint32_t)*data << 24);
++}
++
++static void write_handler(uint16_t address, uint8_t *data)
++{
++    switch (address)
++    {
++    case BUS_CONTROL_MODE:
++        if (*data == 0)
++            recover_arm(0);
++        lpc_interface_request_mode(*data);
++        if ((*data & BUS_MODE_ALL_OFF) && silence)
++            silence_alarm = add_alarm_in_ms(silence * 100, end_silence, NULL, true);
++        break;
++    case BUS_CONTROL_SILENCE:
++        silence = *data;
++        break;
++    case BUS_CONTROL_PULL_DELAY:
++        pull_delay = (pull_delay & 0xFF00) | *data;
++        break;
++    case BUS_CONTROL_PULL_DELAY + 1:
++        pull_delay = (pull_delay & 0xFF) | *data << 8;
++        break;
++    case BUS_CONTROL_PULL_LENGTH:
++        pull_length = *data;
++        break;
++    case BUS_CONTROL_SMC:
++        if (*data == 8 || *data == 9)
++        {
++            recover_arm(*data == 8 ? 1200000 : 15000);
++            break;
++        }
++        if (*data >= 5 && *data <= 7)
++        {
++            rescue_switch(*data != 6, *data == 7);
++            break;
++        }
++        if ((*data & 0xF0) == 0x40)
++        {
++            rescue_blank_nibble(*data & 15);
++            break;
++        }
++        if (*data == 12 || *data == 14)
++        {
++            rescue_stand_in(*data == 14);
++            break;
++        }
++        if (*data == 16 || *data == 17 || *data == 20)
++        {
++            rescue_select(*data == 20 ? 2 : *data - 16);
++            break;
++        }
++        if (*data == 19)
++        {
++            rescue_pull_d1();
++            break;
++        }
++        if (*data == 21)
++        {
++            rescue_find_ce();
++            break;
++        }
++        if (*data == 18)
++        {
++            rescue_arm(RESCUE_OFF);
++            rescue_catch();
++            smc_encoder = false;
++            smc_state = SMC_ARMED;
++            modxo_signal_core1_poll();
++            break;
++        }
++        if (*data == 13 || *data == 15)
++        {
++            rescue_arm(*data == 13 ? RESCUE_LATE : RESCUE_BLANK);
++            break;
++        }
++        proof = *data == 11;
++        proof_resets = 0;
++        rescue_arm(*data == 3 ? RESCUE_LATE : *data == 4 ? RESCUE_D0_HIGH : RESCUE_OFF);
++        smc_encoder = *data == 3 || *data == 4 || *data == 10;
++        smc_state = smc_encoder ? SMC_ARMED : *data == SMC_ARMED || *data == SMC_VERSION ? *data : SMC_IDLE;
++        modxo_signal_core1_poll();
++        break;
++    case BUS_CONTROL_LOG: // 0: read the log from its start; 1: empty it
++        if (*data == 1)
++            memset(&log, 0, sizeof(log));
++        log_copy = log;
++        log_position = 0;
++        break;
++    }
++}
++
++static void powerup(void)
++{
++    recover_arm(0);
++    if (silence_alarm > 0)
++        cancel_alarm(silence_alarm);
++    silence_alarm = 0;
++    silence = 0;
++    pull_length = 0;
++    rescue_select(0);
++    smc_state = SMC_IDLE;
++    smc_encoder = false;
++    wait_state = 0;
++    proof = false;
++    proof_stop_alarm();
++    show_set(SHOW_STAGE);
++    rescue_arm(RESCUE_OFF);
++    memset(&log, 0, sizeof(log));
++    lpc_interface_powerup();
++    lpc_boot_stage_reached(BOOT_POWERED);
++}
++
++// The console resets while 3.3 V stays up (SMC reset): the LED starts over. If it then stays at BOOT_POWERED, the console reads nothing from us. The mode
++// is kept: D0 has to stay released for the MCPX to look at it.
++static void lpc_reset_off(void)
++{
++    if (wait_state == 2) // the test is over
++        wait_state = 0;
++    rescue_reset();
++    proof_stop_alarm();
++    if (show == SHOW_WALK) // the chipset stopped the walk (power button input, watchdog): the console now hangs
++        recover_arm(5000);
++    show_set(proof && proof_resets > PROOF_RESETS ? SHOW_BAD : SHOW_STAGE);
++    if (lpc_interface_get_mode() & BUS_MODE_D0_RELEASED)
++        record_start();
++    if (lpc_interface_get_mode() & BUS_MODE_D0_RELEASED)
++    {
++        reset_low_us = time_us_32();
++        modxo_signal_core1_poll();
++    }
++    trace_add(TRACE_RESET_LOW);
++    lpc_boot_stage_reached(BOOT_POWERED);
++}
++
++static void lpc_reset_on(void)
++{
++    uint32_t now = time_us_32();
++    reset_high_us = now;
++    rescue_reset_rose(now);
++    if (wait_state == 1)
++        wait_begin();
++    // A kernel started from the TSOP sets up the video encoder over the same bus in its first seconds, and we do not notice collisions: Cerbios gave no
++    // picture with the fan set after 1 s, and did with Modxo unplugged (a 1.4, 2026-12-29). In a walk no kernel runs.
++    fan_arm((lpc_interface_get_mode() & BUS_MODE_D0_RELEASED) && !(smc_state == SMC_ARMED && smc_encoder) ? 15000 : 1000);
++    if (pull_length && (lpc_interface_get_mode() & BUS_MODE_D0_RELEASED))
++        pull_d0(now);
++    if (smc_state == SMC_ARMED && ((lpc_interface_get_mode() & BUS_MODE_D0_RELEASED) || wait_state))
++    {
++        if (smc_encoder)
++            show_set(SHOW_WALK);
++        smc_reset_end = now;
++        smc_state = SMC_ANSWER;
++        modxo_signal_core1_poll();
++    }
++    if (lpc_interface_get_mode() & BUS_MODE_D0_RELEASED)
++    {
++        if (proof)
++        {
++            if (proof_resets <= PROOF_RESETS)
++                proof_resets++;
++            proof_stop_alarm();
++            proof_alarm = add_alarm_in_ms(10000, proof_done, NULL, true);
++        }
++        while (pull_delay <= 40 && time_us_32() - now < pull_delay * 100) // in TSOP mode the X-codes come 1.4 ms after the reset
++            ;
++        rescue_reset_end(now);
++        add_alarm_in_ms(2000, record_done, NULL, true);
++    }
++    trace_add(TRACE_RESET_HIGH);
++}
++
++static void shutdown(void)
++{
++    recover_arm(0); // switched off by somebody: it stays off
++    rescue_arm(RESCUE_OFF);
++    trace_add(TRACE_POWER_OFF);
++}
++
++static void init(void)
++{
++    stdio_set_chars_available_callback(usb_input, NULL);
++    fan_arm(1000); // the console may be on already
++    critical_section_init(&trace_lock);
++    record_init();
++    smc_release();
++    rescue_init();
++    progress_init();
++    lpc_interface_add_io_handler(BUS_CONTROL_ID, 0xFFF8, read_handler, write_handler);
++    lpc_interface_add_io_handler(BUS_CONTROL_WAIT, 0xFFFF, wait_read, wait_write);
++    lpc_interface_add_io_handler(BUS_CONTROL_D0, 0xFFFF, d0_read, d0_write);
++    lpc_interface_add_io_handler(BUS_CONTROL_EARLY_PULL, 0xFFFF, early_pull_read, early_pull_write);
++}
++
++MODXO_TASK lpc_bus_control_hdlr = {
++    .init = init,
++    .powerup = powerup,
++    .lpc_reset_off = lpc_reset_off,
++    .lpc_reset_on = lpc_reset_on,
++    .shutdown = shutdown,
++    .core1_poll = core1_poll,
++};
+diff --git a/modxo/lpc/lpc_comm.in b/modxo/lpc/lpc_comm.in
+index b3daf0cbc04d40f0db8ae65adbb8112afeecd3e4..7d6d96958359d4cf4af312fa17d06402c73d38f9 100644
+--- a/modxo/lpc/lpc_comm.in
++++ b/modxo/lpc/lpc_comm.in
+@@ -125,3 +125,63 @@ void lpc_read_request_init(PIO pio, uint sm, uint offset, uint address_size, boo
+ 
+ 
+ %}
++
++; tsop-rescue: the program while memory cycles are off (lpc_bus_control.c). Unanswered cycles end in an abort, so "a 0 nibble while no one is busy" no
++; longer means a start (the address FF000000 has zeros too): here a cycle starts only with LFRAME (the jmp pin) low. The memory state machines run it with
++; no SET and OUT pins: they follow the cycle without driving anything. LFRAME must be wired; it is never driven.
++.program lpc_framed_request
++.define public LCLK_PIN   @LPC_CLK@
++.wrap_target
++    pull
++wait_start:
++    mov ISR, null
++    wait 0 gpio LCLK_PIN
++    in pins, 4
++    mov X, ISR
++    jmp pin not_start
++    jmp !X wait_cmd
++not_start:
++    wait 1 gpio LCLK_PIN
++    jmp wait_start
++wait_cmd:
++    wait 1 gpio LCLK_PIN
++    wait 0 gpio LCLK_PIN [2]
++    in pins, 4
++    mov X, ISR
++    jmp X!=Y wait_start
++    mov X, OSR          ; the clock is high again by the time read_nibbles waits for low, as in lpc_read_request
++    mov ISR, null
++
++read_nibbles:
++    wait 0 gpio LCLK_PIN
++    in pins, 4
++    set pins, 5
++    wait 1 gpio LCLK_PIN
++    jmp X-- read_nibbles
++
++    push
++    irq set 0 rel
++    set pindirs, 15
++    set X, 3
++    pull
++    wait 0 gpio LCLK_PIN
++repeat:
++    wait 1 gpio LCLK_PIN
++    out pins, 4
++    wait 0 gpio LCLK_PIN
++    jmp X-- repeat
++    set pindirs, 0 [7]
++.wrap
++% c-sdk {
++static inline void lpc_framed_request_init(PIO pio, uint sm, uint offset, uint address_size, bool drive) {
++    pio_sm_set_enabled(pio, sm, false);
++    pio_sm_config c = lpc_framed_request_program_get_default_config(offset);
++    sm_config_set_in_shift(&c, false, true, address_size);
++    sm_config_set_in_pins(&c, LPC_LAD_START);
++    sm_config_set_out_pins(&c, LPC_LAD_START, drive ? LAD_PIN_COUNT : 0);
++    sm_config_set_set_pins(&c, LPC_LAD_START, drive ? LAD_PIN_COUNT : 0);
++    sm_config_set_jmp_pin(&c, LPC_LFRAME);
++    pio_sm_set_consecutive_pindirs(pio, sm, LPC_LAD_START, LAD_PIN_COUNT, false);
++    pio_sm_init(pio, sm, offset, &c); // clears the FIFOs and restarts the state machine too
++}
++%}
+diff --git a/modxo/lpc/lpc_interface.c b/modxo/lpc/lpc_interface.c
+index 080b7662cafea75ea3bc8e73fea246f107a8c6b1..274cd2c875059703fe9272e40e67d8cb48b6d64d 100644
+--- a/modxo/lpc/lpc_interface.c
++++ b/modxo/lpc/lpc_interface.c
+@@ -37,6 +37,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ 
+ #include <lpc_comm.pio.h>
+ #include <modxo/lpc_log.h>
++#include <modxo/lpc_bus_control.h>
+ 
+ void start_mem_read_sm(void);
+ 
+@@ -104,6 +105,11 @@ static PIO _pio;
+ static bool _disable_internal_flash = true;
+ static uint offset;
+ 
++// tsop-rescue: the BUS_MODE_ bits in force, and the ones to switch to once the running I/O cycle is over (-1: none).
++static uint8_t _mode = 0;
++static int _requested_mode = -1;
++static const pio_program_t *_program = &lpc_read_request_program;
++
+ static void lpc_gpio_init(PIO pio)
+ {
+     // Connect the GPIOs to selected PIO block
+@@ -116,15 +122,20 @@ static void lpc_gpio_init(PIO pio)
+     pio_gpio_init(pio, LPC_CLK);
+     gpio_disable_pulls(LPC_CLK);
+ 
+-    gpio_disable_pulls(LPC_LFRAME);
+-    gpio_set_oeover(LPC_LFRAME, 1);
+-    gpio_set_outover(LPC_LFRAME, 2);
++    // tsop-rescue: LFRAME is only listened to (driving it, "LFRAME cancel", is for 1.6 consoles, which have no TSOP). Pulled down: without the wire it
++    // stays low, and no edge is seen.
+     pio_gpio_init(pio, LPC_LFRAME);
++    gpio_pull_down(LPC_LFRAME);
+ }
+ 
+-static void pio_custom_init(PIO pio, uint sm, uint offset, bool lframe_cancel)
++static void switch_mode(void);
++
++static void pio_custom_init(PIO pio, uint sm, uint offset)
+ {
+-    lpc_read_request_init(pio, sm, offset, lpc_handlers[sm].address_len, lframe_cancel);
++    if (_program == &lpc_framed_request_program)
++        lpc_framed_request_init(pio, sm, offset, lpc_handlers[sm].address_len, sm == LPC_OP_IO_READ || sm == LPC_OP_IO_WRITE);
++    else
++        lpc_read_request_init(pio, sm, offset, lpc_handlers[sm].address_len, false);
+ 
+     pio->txf[sm] = lpc_handlers[sm].cyctype_dir;
+     pio->txf[sm] = lpc_handlers[sm].nibbles_read - 1;
+@@ -142,7 +153,11 @@ static void lpc_read_handler(uint8_t sm)
+     address = _pio->rxf[sm];
+     pushed = _pio->rxf[sm];
+ 
+-    if (lpc_handlers[sm].handler)
++    if (sm == LPC_OP_MEM_READ)
++        lpc_boot_stage_read(address);
++    if (sm == LPC_OP_MEM_READ && (_mode & BUS_MODE_MEMORY_OFF))
++        lpc_bus_control_log(address, false);
++    else if (lpc_handlers[sm].handler)
+         lpc_handlers[sm].handler(address, &result_data);
+ 
+     shifted = 0xF000;
+@@ -174,7 +189,9 @@ static void lpc_write_handler(uint8_t sm)
+     swaped_value |= result_data >> 4;
+     result_data = (uint8_t)swaped_value;
+ 
+-    if (lpc_handlers[sm].handler)
++    if (sm == LPC_OP_MEM_WRITE && (_mode & BUS_MODE_MEMORY_OFF))
++        lpc_bus_control_log(address, true);
++    else if (lpc_handlers[sm].handler)
+         lpc_handlers[sm].handler(address, &result_data);
+ 
+     shifted = 0xFFF0;
+@@ -192,6 +209,9 @@ static void lpc_write_handler(uint8_t sm)
+ #endif
+ 
+     pio_interrupt_clear(_pio, sm);
++
++    if (_requested_mode >= 0)
++        switch_mode();
+ }
+ 
+ static void lpc_request_handler(void)
+@@ -227,7 +247,7 @@ static void enable_pio_interrupts(void)
+ }
+ 
+ void setup_onboard_flash() {
+-    if (_disable_internal_flash)
++    if (_disable_internal_flash && !(_mode & BUS_MODE_D0_RELEASED))
+     {
+         gpio_put(GPIO_D0, 0);
+         gpio_set_dir(GPIO_D0, GPIO_OUT);
+@@ -236,25 +256,8 @@ void setup_onboard_flash() {
+     {
+         gpio_set_dir(GPIO_D0, GPIO_IN);
+     }
+-
+-    // Re-setup LFrame cancel
+-    bool pin_dir_out = _disable_internal_flash;
+-    uint lframe_pin  = _disable_internal_flash ? LPC_LFRAME : 31;
+-
+-    pio_sm_set_enabled(_pio, LPC_OP_MEM_READ, false);
+-    pio_sm_set_enabled(_pio, LPC_OP_MEM_WRITE, false);
+-
+-    pio_sm_set_consecutive_pindirs(_pio, LPC_OP_MEM_READ, LPC_LFRAME, 1, pin_dir_out);
+-    pio_sm_set_consecutive_pindirs(_pio, LPC_OP_MEM_WRITE, LPC_LFRAME, 1, pin_dir_out);
+-    sm_config_set_sideset_pins(&modxo_pio_main_config, lframe_pin);
+-
+-    pio_sm_set_enabled(_pio, LPC_OP_MEM_READ, true);
+-    pio_sm_set_enabled(_pio, LPC_OP_MEM_WRITE, true);
+ }
+ 
+-/*
+-    Used for LFRAME Cancel
+-*/
+ void lpc_interface_disable_onboard_flash(bool disable)
+ {
+     _disable_internal_flash = disable;
+@@ -269,10 +272,10 @@ void lpc_interface_set_callback(LPC_OP_TYPE op, lpc_handler_cback cback)
+ void lpc_interface_start_sm()
+ {
+     pio_set_sm_mask_enabled(_pio, 15, false); // Disable All State Machines
+-    pio_custom_init(_pio, LPC_OP_MEM_READ, offset, _disable_internal_flash);
+-    pio_custom_init(_pio, LPC_OP_MEM_WRITE, offset, _disable_internal_flash);
+-    pio_custom_init(_pio, LPC_OP_IO_READ, offset, false);
+-    pio_custom_init(_pio, LPC_OP_IO_WRITE, offset, false);
++    pio_custom_init(_pio, LPC_OP_MEM_READ, offset);
++    pio_custom_init(_pio, LPC_OP_MEM_WRITE, offset);
++    pio_custom_init(_pio, LPC_OP_IO_READ, offset);
++    pio_custom_init(_pio, LPC_OP_IO_WRITE, offset);
+     // Enable State Machines
+     pio_sm_set_enabled(_pio, LPC_OP_MEM_READ, true);
+     pio_sm_set_enabled(_pio, LPC_OP_MEM_WRITE, true);
+@@ -283,6 +286,65 @@ void lpc_interface_start_sm()
+     enable_pio_interrupts();
+ }
+ 
++// Puts _requested_mode in force. The I/O cycle that asked for it still has to be finished on the bus: a state machine is done when it waits for a new
++// FIFO word or, having taken the one the handler left, for a start.
++static void switch_mode(void)
++{
++    uint8_t mode = _requested_mode;
++    _requested_mode = -1;
++    busy_wait_us_32(2); // the answer takes 6 LPC clocks, 0.2 us
++
++    const pio_program_t *program = mode & BUS_MODE_MEMORY_OFF ? &lpc_framed_request_program : &lpc_read_request_program;
++    pio_set_sm_mask_enabled(_pio, 15, false);
++    pio_sm_set_consecutive_pindirs(_pio, 0, LPC_LAD_START, LAD_PIN_COUNT, false);
++    _mode = mode;
++    setup_onboard_flash();
++    if (program != _program)
++    {
++        pio_remove_program(_pio, _program, offset);
++        _program = program;
++        offset = pio_add_program(_pio, _program);
++    }
++    _pio->irq = 0xFF; // the busy flag (7) and the requests
++    if (!(mode & BUS_MODE_ALL_OFF))
++        lpc_interface_start_sm();
++}
++
++static bool lframe_seen(void)
++{
++    // The latched edge events work without an interrupt being enabled.
++    return io_bank0_hw->intr[LPC_LFRAME / 8] & (GPIO_IRQ_EDGE_FALL << (4 * (LPC_LFRAME % 8)));
++}
++
++uint8_t lpc_interface_get_mode(void)
++{
++    return _mode | (lframe_seen() ? BUS_MODE_LFRAME_SEEN : 0);
++}
++
++void lpc_interface_request_mode(uint8_t mode)
++{
++    mode &= BUS_MODE_MEMORY_OFF | BUS_MODE_D0_RELEASED | BUS_MODE_ALL_OFF;
++    if (!(mode & BUS_MODE_MEMORY_OFF) || lframe_seen())
++        _requested_mode = mode;
++}
++
++void lpc_interface_end_silence(void)
++{
++    _requested_mode = _mode & ~BUS_MODE_ALL_OFF;
++    switch_mode();
++}
++
++// The console was switched on: normal operation, also when Modxo itself did not restart (USB connected).
++void lpc_interface_powerup(void)
++{
++    gpio_acknowledge_irq(LPC_LFRAME, GPIO_IRQ_EDGE_FALL);
++    if (_mode)
++    {
++        _requested_mode = 0;
++        switch_mode();
++    }
++}
++
+ void lpc_interface_reset(void)
+ {
+     lpc_interface_start_sm();
+diff --git a/modxo/lpc/progress.c b/modxo/lpc/progress.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..c543dd21170f6660b7ae221e0f8a46667bf9bedf
+--- /dev/null
++++ b/modxo/lpc/progress.c
+@@ -0,0 +1,117 @@
++/*
++SPDX short identifier: BSD-2-Clause
++
++tsop-rescue: see progress.h. The sector is filled from its start, one record after the other; the last one with a right checksum counts. It is erased when
++full. Like config_nvm.c this writes the flash at runtime: our code runs from RAM, and the console must not read from us meanwhile.
++*/
++#include <stdio.h>
++#include <string.h>
++#include <pico/stdlib.h>
++#include <hardware/flash.h>
++#include <hardware/regs/addressmap.h>
++#include <hardware/sync.h>
++#include <modxo.h>
++#include <modxo/lpc_interface.h>
++#include <modxo/progress.h>
++
++#define SIZE 16
++#define SLOT 32 // the record, its checksum, FF
++#define SLOTS (FLASH_SECTOR_SIZE / SLOT)
++
++void reset_flash_speed(void); // main.c
++
++static const uint8_t *const sector = (const uint8_t *)(XIP_BASE + PROGRESS_FLASH_OFFSET);
++static uint8_t record[SIZE], saving[SIZE];
++static uint8_t position;
++static volatile uint8_t state; // PROGRESS_PORT + 2: 0 idle, 1 to be saved, FF failed
++static int last = -1;          // the slot of the current record
++
++static uint32_t checksum(const uint8_t *data)
++{
++    uint32_t sum = 0x811C9DC5; // FNV-1a
++    for (int i = 0; i < SIZE; i++)
++        sum = (sum ^ data[i]) * 0x01000193;
++    return sum;
++}
++
++static bool valid(int slot)
++{
++    uint32_t sum = checksum(sector + slot * SLOT);
++    return !memcmp(&sum, sector + slot * SLOT + SIZE, sizeof(sum));
++}
++
++static bool empty(int slot)
++{
++    for (int i = 0; i < SLOT; i++)
++        if (sector[slot * SLOT + i] != 0xFF)
++            return false;
++    return true;
++}
++
++void progress_poll(void)
++{
++    static uint8_t page[FLASH_PAGE_SIZE];
++    if (state != 1)
++        return;
++    memcpy(saving, record, SIZE);
++    int slot = last + 1;
++    while (slot < SLOTS && !empty(slot)) // a write that was cut off
++        slot++;
++    bool erase = slot >= SLOTS;
++    if (erase)
++        slot = 0;
++    uint32_t sum = checksum(saving);
++    memset(page, 0xFF, sizeof(page)); // programming FF changes nothing
++    uint8_t *to = page + slot * SLOT % FLASH_PAGE_SIZE;
++    memcpy(to, saving, SIZE);
++    memcpy(to + SIZE, &sum, sizeof(sum));
++    uint32_t interrupts = save_and_disable_interrupts();
++    if (erase)
++        flash_range_erase(PROGRESS_FLASH_OFFSET, FLASH_SECTOR_SIZE);
++    flash_range_program(PROGRESS_FLASH_OFFSET + slot * SLOT / FLASH_PAGE_SIZE * FLASH_PAGE_SIZE, page, FLASH_PAGE_SIZE);
++    reset_flash_speed();
++    restore_interrupts(interrupts);
++    last = slot;
++    bool good = valid(slot) && !memcmp(sector + slot * SLOT, saving, SIZE);
++    state = good ? 0 : 0xFF;
++    printf("PROGRESS stage %u result %u flags %02x chip %02x%02x tries %u, slot %d %s\n", saving[1], saving[2], saving[3], saving[4], saving[5], saving[6], slot,
++           good ? "saved" : "NOT SAVED");
++}
++
++static void read_handler(uint16_t address, uint8_t *data)
++{
++    switch (address - PROGRESS_PORT)
++    {
++    case 0: *data = position; break;
++    case 1: *data = record[position++ % SIZE]; break;
++    case 2: *data = state; break;
++    default: *data = 0xFF;
++    }
++}
++
++static void write_handler(uint16_t address, uint8_t *data)
++{
++    switch (address - PROGRESS_PORT)
++    {
++    case 0: position = *data; break;
++    case 1: record[position++ % SIZE] = *data; break;
++    case 2:
++        if (*data == 1)
++        {
++            state = 1;
++            modxo_signal_core1_poll();
++        }
++        break;
++    }
++}
++
++void progress_init(void)
++{
++    for (int slot = 0; slot < SLOTS; slot++)
++        if (valid(slot))
++            last = slot;
++    memset(record, 0, SIZE);
++    if (last >= 0)
++        memcpy(record, sector + last * SLOT, SIZE);
++    lpc_interface_add_io_handler(PROGRESS_PORT, 0xFFFC, read_handler, write_handler);
++}
+diff --git a/modxo/lpc/rescue.c b/modxo/lpc/rescue.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..9a7b9c699a69a66f6d55fcd6d48fd877a58c978d
+--- /dev/null
++++ b/modxo/lpc/rescue.c
+@@ -0,0 +1,481 @@
++/*
++SPDX short identifier: BSD-2-Clause
++
++tsop-rescue: see rescue.h.
++*/
++#include <hardware/clocks.h>
++#include <hardware/gpio.h>
++#include <hardware/pio.h>
++#include <hardware/pio_instructions.h>
++#include <hardware/timer.h>
++#include <modxo_pinout.h>
++#include <hardware/regs/addressmap.h>
++#include <modxo/lpc_bus_control.h>
++#include <modxo/lpc_interface.h>
++#include <modxo/rescue.h>
++#include <pico/stdlib.h>
++#include <stdio.h>
++
++static const uint8_t *const area = (const uint8_t *)(XIP_BASE + RESCUE_FLASH_OFFSET);
++bool rescue_present;
++static volatile uint8_t selected; // 1, 2: the second, the third image and header take the first ones' places
++static volatile uint8_t armed; // RESCUE_...
++static volatile bool holding, d0_driven;
++static volatile uint8_t seen; // which parts have been read since the reset
++
++// Where the console's memory reads went since the reset, while the test is on: the start of each run of consecutive reads, printed on USB.
++static struct { uint32_t us, address; } jumps[64];
++static volatile uint8_t jump_count;
++static uint8_t jumps_printed;
++static uint32_t next_address;
++static uint32_t low_start; // the first read below 10000000 since the reset (MCPX 1.0's X-codes)
++static volatile bool low_new;
++static volatile bool table_printed;
++static volatile uint32_t table_first, table_last, table_count, table_us; // reads of RESCUE_TABLE
++// For tests: what the chipset and then the CPU's first instruction read as a reset ends.
++static struct { uint32_t us, address; uint8_t data; } early[80];
++static volatile uint8_t early_count;
++static volatile bool early_done; // the chipset reads within some 0.2 ms after LRESET rises, the CPU starts 1.4 ms after it
++static volatile uint32_t rose_us;
++static volatile bool rose;
++static volatile uint8_t loop_route; // 0 no, 1 waiting for the console, 2 it has come, 3 D0 is held low during the boot ROM's check
++static uint32_t loop_start;    // where it came
++static uint32_t xcodes_end;    // RESCUE_XCODES' last one
++static volatile bool blank;    // stand_in shows the chipset, until the CPU starts, these: bytes 70-77, 0-3 (the pointer), and FFFFFFFC-FFFFFFFF
++static uint8_t blank_bytes[16];
++static volatile bool stand_in; // for tests: our image in the TSOP's place
++
++// D0 right after a reset, timed by a state machine in 50 ns steps from LRESET's rising edge: let go (or driven high, with the TSOP switched off) for the MCPX's look
++// at it, then low while the chipset reads its settings (rescue.h, RESCUE_TABLE), then as before.
++static int pull_sm = -1;
++static uint pull_offset;
++static uint32_t pull_order; // the next reset: delay, and length << 16, in steps of 100 ns
++static bool pull_running;
++static uint32_t pull_end_us;
++
++// TSOP_D1_PIN: the chipset also reads 8 bytes at FF000070 there. Bit 1 of them, 1 in an empty chip, lets its watchdog (ports 8040-8049) reset the console 6.3 s later,
++// long before the walk ends. So D1 is low too, from the reset on: unlike D0 nothing looks at it before.
++static bool pull_d1;
++
++static void d1_low(bool low)
++{
++#ifdef TSOP_D1_PIN
++    gpio_set_dir(TSOP_D1_PIN, low ? GPIO_OUT : GPIO_IN); // its output value stays 0
++#endif
++}
++
++void rescue_pull_d1(void)
++{
++    pull_d1 = true;
++}
++
++static void pull_init(void)
++{
++    uint16_t code[] = {
++        pio_encode_wait_gpio(true, LPC_RESET),
++        pio_encode_pull(false, true), // the loop starts here: pin direction, pin value, then for how long
++        pio_encode_out(pio_pindirs, 1),
++        pio_encode_out(pio_pins, 1),
++        pio_encode_mov(pio_x, pio_osr),
++        pio_encode_jmp_x_dec(5),
++    };
++    pio_program_t program = {.instructions = code, .length = count_of(code), .origin = -1};
++    // On pio1 the LED strips have 0 and 1 and serirq.c 2, unclaimed; lpc_bus_control.c records with 3. No board of ours has a second strip.
++    if (LED_STRIP2 != 31 || pio_sm_is_claimed(pio1, 1) || !pio_can_add_program(pio1, &program))
++        return;
++    pull_sm = 1;
++    pio_sm_claim(pio1, pull_sm);
++    pull_offset = pio_add_program(pio1, &program);
++}
++
++void rescue_pull(uint32_t order)
++{
++    pull_order = pull_sm < 0 ? 0 : order;
++}
++
++uint32_t rescue_pull_order(void)
++{
++    return pull_order;
++}
++
++// While LRESET is low. chip_off: nothing else drives D0, so it is driven high outside the pull.
++static void pull_start(bool chip_off)
++{
++    d1_low(pull_d1);
++    pull_d1 = false;
++    uint32_t delay = (pull_order & 0xFFFF) * 2, length = (pull_order >> 16) * 2, idle = chip_off ? 3 : 0;
++    pull_order = 0; // once
++    pio_sm_set_enabled(pio1, pull_sm, false);
++    pio_sm_config c = pio_get_default_sm_config();
++    sm_config_set_wrap(&c, pull_offset + 1, pull_offset + 5);
++    sm_config_set_out_pins(&c, GPIO_D0, 1);
++    sm_config_set_out_shift(&c, true, false, 32);
++    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
++    sm_config_set_clkdiv(&c, clock_get_hz(clk_sys) / 20e6f);
++    pio_sm_init(pio1, pull_sm, pull_offset, &c);
++    pio_sm_set_pins_with_mask(pio1, pull_sm, (idle >> 1) << GPIO_D0, 1u << GPIO_D0);
++    pio_sm_set_pindirs_with_mask(pio1, pull_sm, (idle & 1) << GPIO_D0, 1u << GPIO_D0);
++    pio_gpio_init(pio1, GPIO_D0);
++    pio_sm_put(pio1, pull_sm, delay << 2 | idle);
++    pio_sm_put(pio1, pull_sm, length << 2 | 1); // low
++    pio_sm_put(pio1, pull_sm, idle);
++    pull_end_us = (delay + length) / 20 + 10;
++    pull_running = true;
++    pio_sm_set_enabled(pio1, pull_sm, true);
++}
++
++static void pull_stop(void)
++{
++    if (!pull_running)
++        return;
++    pull_running = false;
++    d1_low(false);
++    gpio_put(GPIO_D0, 0);
++    gpio_set_dir(GPIO_D0, GPIO_IN);
++    gpio_set_function(GPIO_D0, GPIO_FUNC_SIO);
++    pio_sm_set_enabled(pio1, pull_sm, false);
++}
++
++// TSOP_CE_PIN: goes to the TSOP's CE through a resistor. High: the chip's outputs are off and it looks empty.
++static void hold_tsop(bool hold, bool d0_high)
++{
++    holding = hold;
++    if (!hold)
++        pull_stop();
++#ifdef TSOP_CE_PIN
++    if (!hold && d0_driven) // never against the TSOP's output
++    {
++        gpio_set_dir(GPIO_D0, GPIO_IN);
++        gpio_put(GPIO_D0, 0); // as lpc_interface.c expects it: it only switches the direction
++    }
++    gpio_put(TSOP_CE_PIN, hold);
++    lpc_bus_control_trace(hold ? TRACE_TSOP_OFF : TRACE_TSOP_ON);
++    if (hold && d0_high)
++    {
++        busy_wait_us_32(5);
++        gpio_put(GPIO_D0, 1);
++        gpio_set_dir(GPIO_D0, GPIO_OUT);
++    }
++    d0_driven = hold && d0_high;
++#endif
++}
++
++static void release_tsop(void)
++{
++    if (!holding)
++        return;
++    hold_tsop(false, false);
++    armed = RESCUE_OFF;
++}
++
++void rescue_init(void)
++{
++    pull_init();
++#ifdef TSOP_D1_PIN
++    gpio_init(TSOP_D1_PIN); // an input, 0 once it is an output
++    gpio_disable_pulls(TSOP_D1_PIN);
++#endif
++#ifdef TSOP_CE_PIN
++    gpio_init(TSOP_CE_PIN);
++    gpio_put(TSOP_CE_PIN, false);
++    gpio_set_dir(TSOP_CE_PIN, GPIO_OUT);
++#endif
++    rescue_present = *(const uint32_t *)(area + RESCUE_HEADER) == RESCUE_MAGIC;
++}
++
++static volatile bool ce_wire;
++
++// The console has 10 k from CE to ground: against that the pin's own pull-up (50 to 80 k) stays below 0.7 V, which is still low for the chip.
++void rescue_find_ce(void)
++{
++#ifdef TSOP_CE_PIN
++    if (holding)
++        return;
++    gpio_pull_up(TSOP_CE_PIN);
++    gpio_set_dir(TSOP_CE_PIN, GPIO_IN);
++    busy_wait_us_32(20);
++    ce_wire = !gpio_get(TSOP_CE_PIN);
++    gpio_set_dir(TSOP_CE_PIN, GPIO_OUT); // low, as before
++    gpio_disable_pulls(TSOP_CE_PIN);
++#endif
++}
++
++bool rescue_ce_found(void)
++{
++    return ce_wire;
++}
++
++static void loop_end(void)
++{
++    if (loop_route == 3)
++        gpio_set_dir(GPIO_D0, GPIO_IN);
++    loop_route = 0;
++}
++
++void rescue_arm(uint8_t how)
++{
++    release_tsop();
++    if (how == RESCUE_OFF)
++    {
++        pull_stop();
++        pull_order = 0;
++        pull_d1 = false;
++    }
++    armed = how;
++    stand_in = false;
++    loop_end();
++}
++
++void rescue_catch(void)
++{
++    if (!rescue_present)
++        return;
++    for (xcodes_end = RESCUE_XCODES; area[xcodes_end] != 0xEE && xcodes_end < RESCUE_XCODES_1_0; xcodes_end += 9)
++        ;
++    loop_route = 1;
++}
++
++bool rescue_catching(void)
++{
++    return loop_route == 1;
++}
++
++// The first X-codes after the jump out of the flash: wait until the SMBus transfer is over (C000 bit 3), clear its results (a NAK too, which the loops do not
++// expect), go on at 8B1C233F.
++static uint8_t loop_byte(uint32_t at)
++{
++    static uint8_t codes[45] = {0x12, 0, 0xC0, 0, 0, 0,    0,    0,    0,    // in C000
++                                0x06, 8, 0,    0, 0, 0,    0,    0,    0,    // and 8
++                                0x08, 0, 0,    0, 0, 0xE5, 0xFF, 0xFF, 0xFF, // not 0: again
++                                0x11, 0, 0xC0, 0, 0, 0xFF, 0,    0,    0,    // out C000 = FF
++                                0x09};                                       // jump
++    if (at == 0)
++    {
++        uint32_t distance = 0x8B180000 + RESCUE_XCODES - (loop_start + sizeof(codes));
++        for (int i = 0; i < 4; i++)
++            codes[41 + i] = distance >> 8 * i;
++    }
++    return at < sizeof(codes) ? codes[at] : 0xFF;
++}
++
++void rescue_select(uint8_t image)
++{
++    selected = image;
++}
++
++void rescue_blank_nibble(uint8_t nibble)
++{
++    for (int i = 0; i < 15; i++)
++        blank_bytes[i] = blank_bytes[i] << 4 | blank_bytes[i + 1] >> 4;
++    blank_bytes[15] = blank_bytes[15] << 4 | nibble;
++}
++
++void rescue_stand_in(bool with_blank)
++{
++    blank = with_blank;
++    stand_in = rescue_present;
++}
++
++void rescue_switch(bool off, bool d0_high)
++{
++    release_tsop();
++    if (off)
++    {
++        hold_tsop(true, d0_high);
++    }
++}
++
++void rescue_reset(void)
++{
++    seen = 0;
++    jump_count = 0;
++    next_address = 0xFFFFFFFF; // none
++    early_count = 0;
++    early_done = false;
++    rose = false;
++    table_count = 0;
++    table_printed = false;
++    if (loop_route > 1) // it did not reach the loader
++        loop_end();
++    if (holding) // the test is over: it did not reach the loader
++        release_tsop();
++    else if (armed == RESCUE_D0_HIGH)
++        hold_tsop(true, true);
++    pull_stop();
++    if (armed == RESCUE_BLANK)
++    {
++        hold_tsop(true, false);
++        busy_wait_us_32(5);
++    }
++    if (pull_order && (lpc_interface_get_mode() & BUS_MODE_D0_RELEASED))
++        pull_start(armed == RESCUE_BLANK);
++}
++
++void rescue_reset_rose(uint32_t now)
++{
++    rose_us = now;
++    rose = true;
++}
++
++void rescue_reset_end(uint32_t since)
++{
++    if (pull_running)
++    {
++        while (time_us_32() - since < pull_end_us)
++            ;
++        if (holding) // with the TSOP off D0 stays driven until that ends
++            d1_low(false);
++        else
++            pull_stop();
++    }
++    if (armed == RESCUE_LATE)
++        hold_tsop(true, true); // left alone, the bus is all 1 for some 15 ms, then noise that can look like X-codes
++}
++
++static void note(uint32_t address)
++{
++    if (address != next_address && jump_count < count_of(jumps))
++    {
++        jumps[jump_count].us = time_us_32();
++        jumps[jump_count].address = address;
++        jump_count++;
++        modxo_signal_core1_poll();
++    }
++    next_address = address + 1;
++}
++
++void rescue_poll(void)
++{
++    static uint32_t printed;
++    if (early_count && printed != early[0].us && time_us_32() - early[0].us > 5000)
++    {
++        printed = early[0].us;
++        for (int i = 0; i < early_count; i++)
++            printf("EARLY %ld us %08lx = %02x\n", (long)(early[i].us - early[0].us), early[i].address, early[i].data);
++    }
++    if (jumps_printed > jump_count)
++        jumps_printed = 0;
++    for (; jumps_printed < jump_count; jumps_printed++)
++        printf("RESCUE read %08lx at %lu us\n", jumps[jumps_printed].address, jumps[jumps_printed].us);
++    if (table_count && !table_printed && time_us_32() - table_us > 5000)
++    {
++        printf("RESCUE chipset settings: %lu reads, %lx to %lx, at %lu us\n", table_count, table_first, table_last, table_us);
++        table_printed = true;
++    }
++    if (low_new)
++    {
++        low_new = false;
++        printf("RESCUE left RAM at %08lx\n", low_start);
++    }
++}
++
++static void report(uint8_t part, uint8_t event)
++{
++    if (!(seen & part))
++    {
++        seen |= part;
++        lpc_bus_control_trace(event);
++    }
++}
++
++static bool read_area(uint32_t address, uint8_t *data);
++bool rescue_read(uint32_t address, uint8_t *data)
++{
++    if ((early_count && time_us_32() - early[0].us > 700) || (rose && time_us_32() - rose_us > 1000))
++        early_done = true;
++    bool ours = read_area(address, data);
++    if (!early_done && early_count < count_of(early))
++    {
++        if (address == 0xFFFFFFF0)
++            early_done = true;
++        if (ours && blank && stand_in && !early_done)
++        {
++            if (address >= 0xFF000000 && address < 0xFF000004)
++                *data = blank_bytes[8 + (address & 3)];
++            else if (address >= 0xFFFFFFFC)
++                *data = blank_bytes[12 + (address & 3)];
++            else if (address >= 0xFF000070 && address < 0xFF000078)
++                *data = blank_bytes[address & 7];
++        }
++        early[early_count].us = time_us_32();
++        early[early_count].address = address;
++        early[early_count].data = ours ? *data : 0;
++        early_count++;
++    }
++    return ours;
++}
++
++static uint8_t area_byte(uint32_t offset)
++{
++    if (selected && offset < RESCUE_LOADER)
++        offset += selected == 1 ? RESCUE_IMAGE_2 : RESCUE_IMAGE_3;
++    else if (selected && offset - RESCUE_HEADER < RESCUE_HEADER_SIZE)
++        offset += (selected == 1 ? RESCUE_HEADER_2 : RESCUE_HEADER_3) - RESCUE_HEADER;
++    return area[offset];
++}
++
++static bool read_area(uint32_t address, uint8_t *data)
++{
++    if ((lpc_interface_get_mode() & BUS_MODE_D0_RELEASED) || lpc_bus_control_testing() || (stand_in && address < 0xFF000000))
++        note(address);
++    if (address >= 0xFF000000 && stand_in)
++    {
++        *data = area_byte(address & (RESCUE_LOADER - 1));
++        return true;
++    }
++    if (address >= 0xFF000000 || !rescue_present)
++        return false;
++    uint32_t offset = address & RESCUE_MASK;
++    if (!early_done) // the chipset's settings: before the CPU's first instruction
++    {
++        if (!table_count++)
++        {
++            table_first = address;
++            table_us = time_us_32();
++            modxo_signal_core1_poll();
++        }
++        table_last = address;
++        if (table_first == 0)
++            *data = area_byte((RESCUE_TABLE + address) & (RESCUE_LOADER - 1));
++        else
++            *data = area_byte((RESCUE_TABLE - 4 + address - table_first) & (RESCUE_LOADER - 1));
++        return true;
++    }
++    if (loop_route && address >= 0xFC000000)
++    {
++        if (loop_route == 1)
++        {
++            loop_start = address;
++            loop_route = 2; // core1 lets D0 go
++        }
++        *data = loop_byte(address - loop_start);
++        return true;
++    }
++    if (loop_route == 2 && offset == xcodes_end)
++    {
++        loop_route = 3;
++        gpio_put(GPIO_D0, 0);
++        gpio_set_dir(GPIO_D0, GPIO_OUT);
++    }
++    if (address < 0x10000000)
++    {
++        if (!(seen & 1))
++        {
++            low_start = address;
++            low_new = true;
++            modxo_signal_core1_poll();
++        }
++        offset = RESCUE_XCODES_1_0 + (address - low_start);
++    }
++    *data = offset < RESCUE_END ? area_byte(offset) : 0xFF;
++    if (address >> 16 == 0x8B1C || address < 0x10000000)
++        report(1, TRACE_RESCUE_XCODES);
++    else if (offset >= RESCUE_LOADER && offset < RESCUE_HEADER)
++    {
++        release_tsop(); // the check is over: the chip must answer again
++        loop_end();
++        stand_in = false;
++        report(2, TRACE_RESCUE_LOADER);
++    }
++    return true;
++}
+diff --git a/modxo_modules/flashrom/flashrom.c b/modxo_modules/flashrom/flashrom.c
+index 893de627ec5a287b7533559328bfe637428ca0d4..8fe050538a60172fc8433b106ca0bd342edc8212 100644
+--- a/modxo_modules/flashrom/flashrom.c
++++ b/modxo_modules/flashrom/flashrom.c
+@@ -30,6 +30,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ #include "hardware/irq.h"
+ #include "hardware/structs/bus_ctrl.h"
+ #include <modxo/lpc_interface.h>
++#include <modxo/lpc_bus_control.h>
++#include <modxo/rescue.h>
+ #include <lpc_mapper.h>
+ #include <modxo.h>
+ 
+@@ -87,6 +89,8 @@ static void write_handler(uint16_t address, uint8_t *data)
+     // Memory Management Controller Registers
+     case MODXO_REGISTER_BANKING:
+         set_mmc(*data);
++        if (lpc_boot_stage < BOOT_KERNEL)
++            lpc_boot_stage_reached(BOOT_KERNEL);
+         break;
+ 
+     // Sector Erase
+@@ -141,6 +145,8 @@ static void read_handler(uint16_t address, uint8_t *data)
+ 
+ static void flashrom_memread_handler(uint32_t address, uint8_t *data)
+ {
++    if (rescue_read(address, data))
++        return;
+     if(!lpc_mapper_enabled || !lpc_mapper_custom_read_handler(address, data)) {
+         *data = flash_rom_data[address & flash_rom_mask];
+     }
+diff --git a/modxo_modules/ws2812/include/ws2812.h b/modxo_modules/ws2812/include/ws2812.h
+index 589a620f4aed7329a42085eba9f6dbd2fb8972aa..2c58cb9df3c40cae2bdc8db21c9f61f7fbe38656 100644
+--- a/modxo_modules/ws2812/include/ws2812.h
++++ b/modxo_modules/ws2812/include/ws2812.h
+@@ -31,5 +31,6 @@ typedef enum
+ } PIXEL_FORMAT_TYPE;
+ 
+ 
++void ws2812_set_color(uint8_t color); // slow (floating point, 256 pixels): not in the LPC interrupt
+ extern MODXO_TASK ws2812_hdlr;
+ extern nvm_register_t ws2812_nvm;
+diff --git a/modxo_modules/ws2812/ws2812.c b/modxo_modules/ws2812/ws2812.c
+index 60202420274fbb351b4824f336464ae26c8a6838..b023621e0e4227907f254b450dbe7f5460f785e7 100644
+--- a/modxo_modules/ws2812/ws2812.c
++++ b/modxo_modules/ws2812/ws2812.c
+@@ -148,7 +148,6 @@ LED_STRIP strips[MAX_STRIPS] = {
+ };
+ 
+ static void ws2812_update_pixels(void);
+-static void ws2812_set_color(uint8_t color);
+ 
+ static RGB_COLOR hsv2rgb(HSV_COLOR hsv)
+ {
+@@ -691,7 +690,7 @@ static void ws2812_update_pixels(void)
+     modxo_signal_core1_poll();
+ }
+ 
+-static void ws2812_set_color(uint8_t color) {
++void ws2812_set_color(uint8_t color) {
+     current_led_color = color;
+ 
+     select_command(CMD_SELECT_STRIP);
+diff --git a/src/main.c b/src/main.c
+index 41e59ac0cec41ef9a29db20e1c5a88980350fea3..17ef1c50dc088353179e92f5979639e035557ed9 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -43,6 +43,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ #include <LPC47M152.h>
+ #include <uart_16550.h>
+ #include <modxo/lpc_interface.h>
++#include <modxo/lpc_bus_control.h>
+ #include <hardware/flash.h>
+ 
+ #if !PICO_RP2040
+@@ -175,6 +176,7 @@ void register_handlers()
+     modxo_register_handler(&flashrom_hdlr);
+     modxo_register_handler(&lpc_mapper_hdlr);
+     modxo_register_handler(&lpc_interface_hdlr);
++    modxo_register_handler(&lpc_bus_control_hdlr);
+     modxo_register_handler(&LPC47M152_hdlr);
+     modxo_register_handler(&uart_16550_hdlr);
+     modxo_register_handler(&config_nvm_hdlr);
+@@ -255,7 +257,9 @@ void detect_and_upgrade_flash_speed() {
+ 
+ int main(void)
+ {
++#ifndef MODXO_FIXED_FLASH_CLKDIV // without this, detected_clkdiv stays 0 and reset_flash_speed does nothing
+     detect_and_upgrade_flash_speed();
++#endif
+ 
+     set_sys_clock_khz(SYS_FREQ_IN_KHZ, true);
+     stdio_init_all();

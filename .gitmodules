@@ -1,0 +1,8 @@
+[submodule "oxos"]
+	path = oxos
+	url = https://github.com/kooscode/oxos.git
+	ignore = dirty
+[submodule "modxo"]
+	path = modxo
+	url = https://github.com/Team-Resurgent/Modxo.git
+	ignore = dirty

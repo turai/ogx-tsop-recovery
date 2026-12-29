@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TSOP rescue: make a dongle file</title>
+<style>
+/*STYLE*/
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>TSOP rescue</h1>
+<p>Drop a BIOS here and get the file for your dongle. The dongle then writes it into the onboard chip of an original Xbox, version 1.0 to 1.4.</p>
+</header>
+
+<section>
+<h2>1. The BIOS</h2>
+<label id="drop" for="file">
+<input type="file" id="file" multiple>
+<strong>Drop BIOS files here, or click to choose them</strong>
+<span>They stay on your computer. One dongle can hold three, for the 1.0, the 1.1 to 1.3 and the 1.4: it finds out which console it is on. One is enough for your own console.</span>
+</label>
+<div id="message" role="status" aria-live="polite"></div>
+<div id="ask" hidden>
+<p><b id="ask-title"></b> This page does not know it, so it cannot tell whether the file is undamaged.</p>
+<button type="button" data-for="all"><b>All, 1.0 to 1.4</b><small>Some mod BIOSes, such as Cerbios. Its maker says so.</small></button>
+<button type="button" data-for="1.0"><b>Only 1.0</b><small>The oldest consoles.</small></button>
+<button type="button" data-for="1.1"><b>1.1 to 1.4</b><small>All later consoles.</small></button>
+</div>
+<ul id="slots" hidden></ul>
+</section>
+
+<section>
+<h2>2. Your dongle</h2>
+<label class="field" for="board">Board</label>
+<select id="board"></select>
+<details>
+<summary>More options</summary>
+<fieldset>
+<legend class="hidden">What the dongle does</legend>
+<label><input type="radio" name="action" value="write" checked><span><b>Repair</b><small>Erases the console’s chip and writes the BIOS.</small></span></label>
+<label><input type="radio" name="action" value="check"><span><b>Only check</b><small>Shows whether the dongle can reach the chip. Nothing is erased or written.</small></span></label>
+</fieldset>
+</details>
+</section>
+
+<section>
+<button id="make" type="button" disabled>Choose a BIOS first</button>
+<p id="effect"></p>
+<div id="done" hidden>
+<h2>Next</h2>
+<ol>
+<li>Hold the board’s BOOT button while you plug it into USB. A drive called RPI-RP2 appears.</li>
+<li>Copy <b id="done-name"></b> onto that drive. The drive disappears by itself: that is right.</li>
+<li>Put the dongle on the console and switch it on. The TV tells you the rest.</li>
+</ol>
+<p>The console’s write-enable points have to be bridged first, as for any TSOP flash. On a 1.0 these are R7D3 on the top of the board and R7R4 on the bottom. If they are not bridged, the dongle says that it does not know the chip, and writes nothing.</p>
+</div>
+</section>
+
+<footer>This page works offline: save it and open the file. It contains <a href="https://github.com/Team-Resurgent/Modxo">Modxo</a> (GPL-3.0) and <a href="https://github.com/kooscode/oxos">OXOS</a> (GPL-2.0), both changed for this (GPL-3.0 as a whole; no warranty). It contains no BIOS. Version /*VERSION*/.</footer>
+</main>
+<script type="application/json" id="facts">/*FACTS*/</script>
+<script type="application/json" id="data">/*DATA*/</script>
+<script type="module">
+/*SCRIPT*/
+</script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+/out/
+/packer/target/
+__pycache__/
+
+# BIOS images are not distributed. Put your own into bios/
+/bios/
+*.bin
+*.uf2
+
+# Local: editor, working notes, lab tools
+/.vscode/
+/CLAUDE.md
+/notes/
+/probe/

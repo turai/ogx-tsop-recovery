@@ -1,0 +1,12 @@
+[package]
+name = "prom-pack"
+version = "0.1.0"
+edition = "2021"
+description = "Packs a Modxo's flash image: the firmware, the OXOS boot bank and an XBE. From the packer of a PrometheOS fork, with its flash layouts"
+
+[dependencies]
+# liblzma built in (no system library): its LZMA encoder and x86 filter
+liblzma = { version = "0.4", features = ["static"] }
+
+[profile.release]
+strip = true

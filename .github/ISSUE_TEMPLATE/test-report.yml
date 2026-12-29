@@ -1,0 +1,52 @@
+name: Test report
+description: You tried the dongle on a console, whether it worked or not
+title: "Test: "
+labels: [test]
+body:
+  - type: markdown
+    attributes:
+      value: "Thank you! docs/testing.md has the steps. **Please do not attach BIOS files.**"
+  - type: dropdown
+    id: console
+    attributes:
+      label: Console version
+      options: ["1.0", "1.1", "1.2", "1.3", "1.4", "Not sure (please give the manufacturing date below)"]
+    validations: {required: true}
+  - type: input
+    id: before
+    attributes:
+      label: What did it do before, without the dongle?
+      placeholder: "Nothing on the TV, light blinks red and green"
+    validations: {required: true}
+  - type: input
+    id: chip
+    attributes:
+      label: What is printed on the BIOS chip?
+  - type: input
+    id: board
+    attributes:
+      label: Board, and wires besides the usual Modxo ones
+      placeholder: "RP2040-Zero, SDA and SCL"
+    validations: {required: true}
+  - type: input
+    id: bios
+    attributes:
+      label: BIOS version on the dongle
+      placeholder: "5713"
+    validations: {required: true}
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options: ["Check: the BIOS is already right", "Check: the chip can be repaired", "Repaired, and it starts without the dongle", "Repaired, but it does not start without the dongle", "Unknown BIOS chip", "It did not work", "Black screen", "Something else"]
+    validations: {required: true}
+  - type: textarea
+    id: photos
+    attributes:
+      label: Photos of the TV (first screen and result), and anything else you noticed
+    validations: {required: true}
+  - type: textarea
+    id: log
+    attributes:
+      label: USB log, if you have one
+      render: text
